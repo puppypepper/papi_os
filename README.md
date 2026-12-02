@@ -8,8 +8,8 @@ HTTP communication, and a trace-driven educational OS. The roadmap is in
 Japanese and includes small exercises, verification criteria, primary
 references, and browser-local progress/notes with JSON export and import.
 Choose system, light, or dark appearance in the header; the preference is
-saved separately from learning progress. F02 and V01 are optional support
-exercises, so NIC discovery and packet I/O can come first.
+saved separately from learning progress. V01 is an optional support exercise,
+so NIC discovery and packet I/O can come first.
 
 The first Rust application runs as a `no_std` kernel task. Separately built
 ELF applications and protected user-mode execution are later milestones;

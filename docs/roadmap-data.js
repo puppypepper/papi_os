@@ -52,17 +52,6 @@ window.PAPI_ROADMAP = {
       files: ['src/main.rs', 'src/arch/x86_64/interrupts.rs', 'src/memory/page_mapper.rs', 'src/task/executor/btree_map_executor.rs'], refs: ['async', 'rust'],
     },
     {
-      id: 'boot-check', code: 'F02', track: 'foundation', title: '壊れたら気づける土台', subtitle: '補助：必要になったら戻る', deps: ['baseline'], evidence: 'partial', optional: true, support: true, size: '必要な項目だけ・3〜5セッション',
-      goal: 'QEMUの起動成功・panic・タイムアウトを自動で判定する。ネットワーク処理が必要とする時刻と、休眠したタスクの再開を確認する。',
-      concepts: ['QEMUの終了コード', '単調増加時刻とtimer tick', 'lost wakeupと割り込み中のロック'],
-      tasks: ['ヘッドレス起動とタイムアウトの確認手順を作る', 'Pendingを無条件に再キューする挙動とwake時の重複を整理する', 'idleから起床後もpollを続ける実行ループを設計する', 'timerの設定とtickから時刻への換算を確認する'],
-      checks: ['成功・意図したpanic・ハングを別々に判定できる', '一度休眠したFutureが外部イベントで再開する', '待機中のbusy loopとIRQによるロックのデッドロックを避ける'],
-      question: 'queueが空なのを見てからhltするまでにwakeが来ると、何が起こる？',
-      boundary: 'NICの確認・pollingでの送受信を先に進めてよい。待機・再開や時刻が必要になった時に、該当項目だけ取り組む。SMPは後。',
-      visual: 'poll → Pending → idle → IRQ → wake → pollの時系列を残す。',
-      files: ['src/task/executor/btree_map_executor.rs', 'src/task/waker/task_waker.rs', 'src/arch/x86_64/interrupts.rs', 'Cargo.toml', '.github/workflows/lint.yml'], refs: ['boot', 'async', 'qemu'],
-    },
-    {
       id: 'nic-discovery', code: 'F03', track: 'foundation', title: 'NICを1種類に決める', subtitle: 'PCI ID・BAR・QEMUの配線', deps: ['baseline'], evidence: 'partial', size: '2〜3セッション',
       goal: 'QEMUのNICモデルを明示し、vendor/device IDから仕様書を特定する。既存のBAR0ログを、実際に使える資源情報にする。',
       concepts: ['PCI configuration space', 'I/O BARとMMIO BAR・64-bit BAR', 'NICモデルとネットワークバックエンド'],
