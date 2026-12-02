@@ -18,9 +18,11 @@
 
 ## 順序と分岐
 
-F01 → F02 → F03 → N01 → N02 → N03 → N04 → N05 → R01 → R02 → R03 → R04 がローカルHTTPまでの主経路。
+F01 → F03 → N01 → N02 → N03 → N04 → N05 → R01 → R02 → R03 → R04 がローカルHTTPまでの主経路。
 
-F02の後からV01を並行して進め、後の通信実装でイベントを記録する。R01からELF loaderのR06へ分岐できる。R07はR06とR04、V02はV01とR04、最終V03はV02とR07を前提にする。R05のDNSはHTTP後の発展課題。
+F02とV01は後から取り組める補助課題。まずF03でNICの型番・BARを確認し、pollingでの送受信へ進む。待機・再開や時刻で困ったらF02の必要な項目だけ参照する。V01はUDPが動き、可視化に取り組む時に戻る。
+
+R01からELF loaderのR06へ分岐できる。R07はR06とR04、V02はV01とR04、最終V03はV02とR07を前提にする。R05のDNSはHTTP後の発展課題。
 
 セッション数は予算の目安で、完了の予測ではない。1セッションで終わらない課題はさらに分ける。
 
@@ -63,7 +65,7 @@ F02の後からV01を並行して進め、後の通信実装でイベントを�
 - [src/memory/page_mapper.rs](https://github.com/puppypepper/papi_os/blob/4a60e67/src/memory/page_mapper.rs)
 - [src/task/executor/btree_map_executor.rs](https://github.com/puppypepper/papi_os/blob/4a60e67/src/task/executor/btree_map_executor.rs)
 
-## F02 壊れたら気づける土台
+## F02 壊れたら気づける土台（補助・後でOK）
 
 一部あり・要確認 / 目安: 3〜5セッション / 前提: F01
 
@@ -90,7 +92,7 @@ QEMUの起動成功・panic・タイムアウトを自動で判定する。ネ�
 
 説明してみる: queueが空なのを見てからhltするまでにwakeが来ると、何が起こる？
 
-今回の範囲: SMP・プリエンプティブスケジューラは後。1 CPUで正しさを確かめる。
+今回の範囲: NICの確認・pollingでの送受信を先に進めてよい。待機・再開や時刻が必要になった時に、該当項目だけ取り組む。SMPは後。
 
 可視化への種まき: poll → Pending → idle → IRQ → wake → pollの時系列を残す。
 
@@ -107,7 +109,7 @@ QEMUの起動成功・panic・タイムアウトを自動で判定する。ネ�
 
 ## F03 NICを1種類に決める
 
-一部あり・要確認 / 目安: 2〜3セッション / 前提: F02
+一部あり・要確認 / 目安: 2〜3セッション / 前提: F01
 
 QEMUのNICモデルを明示し、vendor/device IDから仕様書を特定する。既存のBAR0ログを、実際に使える資源情報にする。
 
@@ -587,11 +589,11 @@ ring 3・専用address space・stack・syscall ABIを用意し、独立したRus
 - [src/arch/x86_64/interrupts.rs](https://github.com/puppypepper/papi_os/blob/4a60e67/src/arch/x86_64/interrupts.rs)
 - 配置候補: src/process/・src/syscall/（新規予定）
 
-## V01 出来事に名前をつける
+## V01 出来事に名前をつける（補助・後でOK）
 
-これから作る / 目安: 1〜2セッション / 前提: F02
+これから作る / 目安: 1〜2セッション / 前提: N05
 
-通信機能を作る段階からpacket ID・task ID・時刻で出来事を結べるように、最小のevent schemaを決める。
+UDPの往復が動き、もっと内部を追いたくなってから、packet ID・task ID・時刻で出来事を結ぶ最小のevent schemaを決める。
 
 ### 先に学ぶこと
 
@@ -613,7 +615,7 @@ ring 3・専用address space・stack・syscall ABIを用意し、独立したRus
 
 説明してみる: ログの行順だけで、出来事の因果関係を決められる？
 
-今回の範囲: 最初はシリアルの小さなevent列。GUIの完成を通信実装の前提にしない。
+今回の範囲: HTTPまでの通信実装の前提にしない。可視化に取り組む時に戻り、まず動いている通信のシリアルログから始める。
 
 可視化への種まき: 以降の各milestoneで作る図のための共通語彙を用意する。
 

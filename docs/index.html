@@ -7,6 +7,7 @@
   <meta name="theme-color" content="#f4f6fa">
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <title>papi_os / Learning Roadmap</title>
+  <script src="roadmap-theme.js"></script>
   <link rel="stylesheet" href="roadmap.css">
   <script src="roadmap-data.js" defer></script>
   <script src="roadmap.js" defer></script>
@@ -15,7 +16,7 @@
   <a class="skip-link" href="#detail">課題の詳細へ</a>
   <header class="topbar">
     <a class="brand" href="./" aria-label="papi_os ロードマップ ホーム"><span class="brand-mark" aria-hidden="true">p_</span>papi_os<span class="brand-sub"> / learning lab</span></a>
-    <nav aria-label="関連ページ"><a href="boot-and-bus.html">Boot Datasheet</a><a href="https://github.com/puppypepper/papi_os">GitHub</a></nav>
+    <nav aria-label="関連ページ"><a href="boot-and-bus.html">Boot Datasheet</a><a href="https://github.com/puppypepper/papi_os">GitHub</a><label class="theme-control"><span class="sr-only">表示テーマ</span><select id="theme-select"><option value="system">OSに合わせる</option><option value="light">ライト</option><option value="dark">ダーク</option></select></label></nav>
   </header>
   <main>
     <section class="intro" aria-labelledby="page-title">
@@ -43,7 +44,7 @@
       <div class="learning-layout">
         <div class="map-column">
           <div class="map-caption"><span>学習の依存関係</span><span>ノードを選ぶと小課題が開きます</span></div>
-          <div id="map-panel"><div class="map-scroll" tabindex="0" role="region" aria-label="学習マップ。狭い画面では横スクロールできます"><svg id="roadmap" viewBox="0 0 800 980" aria-label="papi_osの学習ロードマップ"></svg></div><p class="map-hint">線は前提となる課題。色は分野。V01は土台の確認後から並行して進められます。</p></div>
+          <div id="map-panel"><div class="map-scroll" tabindex="0" role="region" aria-label="学習マップ。狭い画面では横スクロールできます"><svg id="roadmap" viewBox="0 0 800 980" aria-label="papi_osの学習ロードマップ"></svg></div><p class="map-hint">線は前提となる課題。色は分野。F02・V01は後から取り組める補助課題です。まずNICの確認・送受信へ。</p></div>
           <div id="list-panel" hidden><div id="milestone-list"></div><p id="no-results" hidden>該当する課題はありません。</p></div>
           <div class="map-legend"><span><i class="legend-existing"></i>ソースに実装あり</span><span><i class="legend-partial"></i>一部あり・要確認</span><span><i class="legend-planned"></i>これから作る</span><span><i class="legend-optional"></i>発展課題</span></div>
           <p class="source-note">コード確認: <a href="https://github.com/puppypepper/papi_os/tree/4a60e67">4a60e67</a> · 2026-12-03<br>実装状況はソースを読んだ時点の記録です。実機・QEMUでの検証済みを意味しません。</p>

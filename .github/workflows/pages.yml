@@ -41,7 +41,7 @@ jobs:
         run: |
           mkdir -p _site
           cp docs/*.html _site/
-          cp docs/roadmap.css docs/roadmap.js docs/roadmap-data.js docs/favicon.svg _site/
+          cp docs/roadmap.css docs/roadmap.js docs/roadmap-data.js docs/roadmap-theme.js docs/favicon.svg _site/
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
