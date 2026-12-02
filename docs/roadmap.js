@@ -62,11 +62,11 @@
   // Coordinates only describe the curriculum. This is deliberately not an
   // animated kernel simulation: every runtime visualization is a future task.
   const positions = {
-    baseline: [22, 65], 'boot-check': [22, 150], 'nic-discovery': [22, 235],
-    dma: [22, 325], nic: [22, 410], arp: [22, 495], ipv4: [22, 580], udp: [22, 665],
-    runtime: [286, 665], 'tcp-connect': [286, 750], 'tcp-reliable': [286, 835], http: [286, 920],
-    dns: [286, 1005], elf: [286, 1090], 'user-mode': [286, 1175],
-    'trace-contract': [550, 750], 'trace-stream': [550, 1005], 'learning-os': [550, 1175],
+    baseline: [22, 65], 'nic-discovery': [22, 150],
+    dma: [22, 240], nic: [22, 325], arp: [22, 410], ipv4: [22, 495], udp: [22, 580],
+    runtime: [286, 580], 'tcp-connect': [286, 665], 'tcp-reliable': [286, 750], http: [286, 835],
+    dns: [286, 920], elf: [286, 1005], 'user-mode': [286, 1090],
+    'trace-contract': [550, 665], 'trace-stream': [550, 920], 'learning-os': [550, 1090],
   };
   function svgElement(name, attrs = {}, text = '') {
     const el = document.createElementNS(ns, name);
@@ -77,7 +77,7 @@
   function renderMap() {
     const svg = $('roadmap');
     svg.replaceChildren();
-    svg.setAttribute('viewBox', '0 0 800 1280');
+    svg.setAttribute('viewBox', '0 0 800 1195');
     const defs = svgElement('defs');
     const marker = svgElement('marker', { id: 'dependency-arrow', viewBox: '0 0 10 10', refX: 9, refY: 5, markerWidth: 5, markerHeight: 5, orient: 'auto-start-reverse' });
     marker.append(svgElement('path', { d: 'M 1 1 L 9 5 L 1 9', fill: 'none', stroke: '#8a95a7', 'stroke-width': 1.5 }));

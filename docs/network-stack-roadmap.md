@@ -20,7 +20,7 @@
 
 F01 → F03 → N01 → N02 → N03 → N04 → N05 → R01 → R02 → R03 → R04 がローカルHTTPまでの主経路。
 
-F02とV01は後から取り組める補助課題。まずF03でNICの型番・BARを確認し、pollingでの送受信へ進む。待機・再開や時刻で困ったらF02の必要な項目だけ参照する。V01はUDPが動き、可視化に取り組む時に戻る。
+まずF03でNICの型番・BARを確認し、pollingでの送受信へ進む。V01は後から取り組める補助課題で、UDPが動き、可視化に取り組む時に戻る。
 
 R01からELF loaderのR06へ分岐できる。R07はR06とR04、V02はV01とR04、最終V03はV02とR07を前提にする。R05のDNSはHTTP後の発展課題。
 
@@ -64,48 +64,6 @@ R01からELF loaderのR06へ分岐できる。R07はR06とR04、V02はV01とR04�
 - [src/arch/x86_64/interrupts.rs](https://github.com/puppypepper/papi_os/blob/4a60e67/src/arch/x86_64/interrupts.rs)
 - [src/memory/page_mapper.rs](https://github.com/puppypepper/papi_os/blob/4a60e67/src/memory/page_mapper.rs)
 - [src/task/executor/btree_map_executor.rs](https://github.com/puppypepper/papi_os/blob/4a60e67/src/task/executor/btree_map_executor.rs)
-
-## F02 壊れたら気づける土台（補助・後でOK）
-
-一部あり・要確認 / 目安: 3〜5セッション / 前提: F01
-
-QEMUの起動成功・panic・タイムアウトを自動で判定する。ネットワーク処理が必要とする時刻と、休眠したタスクの再開を確認する。
-
-### 先に学ぶこと
-
-- QEMUの終了コード
-- 単調増加時刻とtimer tick
-- lost wakeupと割り込み中のロック
-
-### 小課題
-
-- [ ] ヘッドレス起動とタイムアウトの確認手順を作る
-- [ ] Pendingを無条件に再キューする挙動とwake時の重複を整理する
-- [ ] idleから起床後もpollを続ける実行ループを設計する
-- [ ] timerの設定とtickから時刻への換算を確認する
-
-### 成功条件
-
-- [ ] 成功・意図したpanic・ハングを別々に判定できる
-- [ ] 一度休眠したFutureが外部イベントで再開する
-- [ ] 待機中のbusy loopとIRQによるロックのデッドロックを避ける
-
-説明してみる: queueが空なのを見てからhltするまでにwakeが来ると、何が起こる？
-
-今回の範囲: NICの確認・pollingでの送受信を先に進めてよい。待機・再開や時刻が必要になった時に、該当項目だけ取り組む。SMPは後。
-
-可視化への種まき: poll → Pending → idle → IRQ → wake → pollの時系列を残す。
-
-### 資料とコード
-
-- [Writing an OS in Rust / Testing](https://os.phil-opp.com/testing/): Exiting QEMU・Timeouts・Integration Tests。現在のbootloader 0.9系との違いを確認する。
-- [Writing an OS in Rust / Async/Await](https://os.phil-opp.com/async-await/): Executors and Wakers・Executor with Waker Support。Pendingとwakeの役割を読む。
-- [QEMU / Invocation](https://www.qemu.org/docs/master/system/invocation.html): Network optionsのuser・hostfwdと、filter-dump。NICモデルとバックエンドは別の設定。
-- [src/task/executor/btree_map_executor.rs](https://github.com/puppypepper/papi_os/blob/4a60e67/src/task/executor/btree_map_executor.rs)
-- [src/task/waker/task_waker.rs](https://github.com/puppypepper/papi_os/blob/4a60e67/src/task/waker/task_waker.rs)
-- [src/arch/x86_64/interrupts.rs](https://github.com/puppypepper/papi_os/blob/4a60e67/src/arch/x86_64/interrupts.rs)
-- [Cargo.toml](https://github.com/puppypepper/papi_os/blob/4a60e67/Cargo.toml)
-- [.github/workflows/lint.yml](https://github.com/puppypepper/papi_os/blob/4a60e67/.github/workflows/lint.yml)
 
 ## F03 NICを1種類に決める
 
