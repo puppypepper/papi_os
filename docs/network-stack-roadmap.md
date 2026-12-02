@@ -18,9 +18,9 @@
 
 ## 順序と分岐
 
-F01 → F03 → N01 → N02 → N03 → N04 → N05 → R01 → R02 → R03 → R04 がローカルHTTPまでの主経路。
+F01 → F02 → N01 → N02 → N03 → N04 → N05 → R01 → R02 → R03 → R04 がローカルHTTPまでの主経路。
 
-まずF03でNICの型番・BARを確認し、pollingでの送受信へ進む。V01は後から取り組める補助課題で、UDPが動き、可視化に取り組む時に戻る。
+まずF02でNICの型番・BARを確認し、pollingでの送受信へ進む。V01は後から取り組める補助課題で、UDPが動き、可視化に取り組む時に戻る。
 
 R01からELF loaderのR06へ分岐できる。R07はR06とR04、V02はV01とR04、最終V03はV02とR07を前提にする。R05のDNSはHTTP後の発展課題。
 
@@ -65,7 +65,7 @@ R01からELF loaderのR06へ分岐できる。R07はR06とR04、V02はV01とR04�
 - [src/memory/page_mapper.rs](https://github.com/puppypepper/papi_os/blob/4a60e67/src/memory/page_mapper.rs)
 - [src/task/executor/btree_map_executor.rs](https://github.com/puppypepper/papi_os/blob/4a60e67/src/task/executor/btree_map_executor.rs)
 
-## F03 NICを1種類に決める
+## F02 NICを1種類に決める
 
 一部あり・要確認 / 目安: 2〜3セッション / 前提: F01
 
@@ -106,7 +106,7 @@ QEMUのNICモデルを明示し、vendor/device IDから仕様書を特定する
 
 ## N01 CPUとNICでメモリを共有する
 
-これから作る / 目安: 3〜5セッション / 前提: F03
+これから作る / 目安: 3〜5セッション / 前提: F02
 
 MMIOレジスタとDMAバッファを区別し、NICに渡す物理アドレス・配置・寿命・所有権を決める。
 

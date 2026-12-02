@@ -52,7 +52,7 @@ window.PAPI_ROADMAP = {
       files: ['src/main.rs', 'src/arch/x86_64/interrupts.rs', 'src/memory/page_mapper.rs', 'src/task/executor/btree_map_executor.rs'], refs: ['async', 'rust'],
     },
     {
-      id: 'nic-discovery', code: 'F03', track: 'foundation', title: 'NICを1種類に決める', subtitle: 'PCI ID・BAR・QEMUの配線', deps: ['baseline'], evidence: 'partial', size: '2〜3セッション',
+      id: 'nic-discovery', code: 'F02', track: 'foundation', title: 'NICを1種類に決める', subtitle: 'PCI ID・BAR・QEMUの配線', deps: ['baseline'], evidence: 'partial', size: '2〜3セッション',
       goal: 'QEMUのNICモデルを明示し、vendor/device IDから仕様書を特定する。既存のBAR0ログを、実際に使える資源情報にする。',
       concepts: ['PCI configuration space', 'I/O BARとMMIO BAR・64-bit BAR', 'NICモデルとネットワークバックエンド'],
       tasks: ['QEMUのNICを明示する。最初の候補はe1000', 'PCI IDとBARのtype・base addressを記録する', 'user networkingとfilter-dumpによるpcap保存を試す'],
