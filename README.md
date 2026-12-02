@@ -26,6 +26,10 @@ are separate from personal learning checkmarks; recheck the kernel and update
 the source revision when changing those observations. GitHub Pages publishes
 the site when documentation changes are pushed to `main`.
 
+The Pages build uses `.github/scripts/build-pages.py` to publish assets with
+content hashes in their filenames, so updated HTML loads the matching JS/CSS
+instead of an older cached copy. Source files keep their simple local URLs.
+
 ## pre-requisites
 
 - qemu
