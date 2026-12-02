@@ -6,6 +6,7 @@ on:
     paths:
       - "docs/**"
       - ".github/workflows/pages.yml"
+      - ".github/scripts/build-pages.py"
   workflow_dispatch:
 
 # `pages: write` + `id-token: write` are what `deploy-pages` needs to publish
@@ -33,15 +34,12 @@ jobs:
       - name: Configure Pages
         uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
 
-      # Publish HTML and an explicit list of companion assets, rather than
-      # recursively copying docs/ and exposing source Markdown. The learning
-      # roadmap is now the landing page; the existing boot datasheet keeps
-      # its original URL. All assets use relative paths for project Pages.
+      # The stdlib-only builder publishes HTML and an explicit asset list.
+      # Content hashes in JS/CSS filenames prevent a browser from pairing
+      # new HTML with a cached older curriculum after a Pages deployment.
+      # Relative URLs retain compatibility with project Pages hosting.
       - name: Assemble site
-        run: |
-          mkdir -p _site
-          cp docs/*.html _site/
-          cp docs/roadmap.css docs/roadmap.js docs/roadmap-data.js docs/roadmap-theme.js docs/favicon.svg _site/
+        run: python3 .github/scripts/build-pages.py
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
