@@ -12,6 +12,9 @@
   const ns = 'http://www.w3.org/2000/svg';
   const byId = new Map(data.milestones.map(m => [m.id, m]));
   const tracks = new Map(data.tracks.map(t => [t.id, t]));
+  // Resolve track colors through CSS variables so switching themes recolors
+  // SVG nodes, dependency lines, filters, and details without rebuilding them.
+  const trackColor = id => `var(--track-${id}, ${tracks.get(id).color})`;
   const $ = id => document.getElementById(id);
   const escape = value => String(value).replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]);
   const keyFor = (m, kind, i) => `${m.id}:${kind}:${i}`;
@@ -63,7 +66,7 @@
     dma: [22, 325], nic: [22, 410], arp: [22, 495], ipv4: [22, 580], udp: [22, 665],
     runtime: [286, 665], 'tcp-connect': [286, 750], 'tcp-reliable': [286, 835], http: [286, 920],
     dns: [286, 1005], elf: [286, 1090], 'user-mode': [286, 1175],
-    'trace-contract': [550, 150], 'trace-stream': [550, 1005], 'learning-os': [550, 1175],
+    'trace-contract': [550, 750], 'trace-stream': [550, 1005], 'learning-os': [550, 1175],
   };
   function svgElement(name, attrs = {}, text = '') {
     const el = document.createElementNS(ns, name);
@@ -79,8 +82,8 @@
     const marker = svgElement('marker', { id: 'dependency-arrow', viewBox: '0 0 10 10', refX: 9, refY: 5, markerWidth: 5, markerHeight: 5, orient: 'auto-start-reverse' });
     marker.append(svgElement('path', { d: 'M 1 1 L 9 5 L 1 9', fill: 'none', stroke: '#8a95a7', 'stroke-width': 1.5 }));
     defs.append(marker); svg.append(defs);
-    const headings = [[22, 'KERNEL / NETWORK', '#08796c'], [286, 'RUST / HTTP', '#a94e19'], [550, 'OBSERVABILITY', '#8050a5']];
-    for (const [x, title, color] of headings) svg.append(svgElement('text', { x, y: 30, class: 'lane-label', style: `--track:${color}` }, title));
+    const headings = [[22, 'KERNEL / NETWORK', 'network'], [286, 'RUST / HTTP', 'program'], [550, 'OBSERVABILITY', 'visual']];
+    for (const [x, title, track] of headings) svg.append(svgElement('text', { x, y: 30, class: 'lane-label', style: `--track:${trackColor(track)}` }, title));
     for (const m of data.milestones) {
       const [x, y] = positions[m.id];
       for (const dep of m.deps) {
@@ -99,19 +102,18 @@
         }
         const related = m.id === selected || dep === selected;
         const faded = filter !== 'all' && m.track !== filter && byId.get(dep).track !== filter;
-        svg.append(svgElement('path', { d, class: `route-line${related ? ' related' : ''}${faded ? ' faded' : ''}`, style: `--track:${tracks.get(m.track).color}`, 'marker-end': 'url(#dependency-arrow)', 'aria-hidden': 'true' }));
+        svg.append(svgElement('path', { d, class: `route-line${related ? ' related' : ''}${faded ? ' faded' : ''}`, style: `--track:${trackColor(m.track)}`, 'marker-end': 'url(#dependency-arrow)', 'aria-hidden': 'true' }));
       }
     }
     for (const m of data.milestones) {
       const [x, y] = positions[m.id];
-      const track = tracks.get(m.track);
       const faded = filter !== 'all' && m.track !== filter;
-      const g = svgElement('g', { class: `map-node${selected === m.id ? ' selected' : ''}${faded ? ' faded' : ''}`, transform: `translate(${x} ${y})`, role: 'button', tabindex: faded ? -1 : 0, 'aria-label': `${m.code} ${m.title}、${evidenceNames[m.evidence]}${progress.completed[m.id] ? '、学習完了' : ''}`, 'aria-pressed': selected === m.id, style: `--track:${track.color}`, 'data-milestone': m.id });
+      const g = svgElement('g', { class: `map-node${selected === m.id ? ' selected' : ''}${faded ? ' faded' : ''}`, transform: `translate(${x} ${y})`, role: 'button', tabindex: faded ? -1 : 0, 'aria-label': `${m.code} ${m.title}、${evidenceNames[m.evidence]}${progress.completed[m.id] ? '、学習完了' : ''}`, 'aria-pressed': selected === m.id, style: `--track:${trackColor(m.track)}`, 'data-milestone': m.id });
       g.append(svgElement('rect', { class: 'node-bg', width: 225, height: 64, rx: 7 }));
       g.append(svgElement('circle', { class: `station ${progress.completed[m.id] ? 'complete' : m.evidence}`, cx: 14, cy: 16, r: 5 }));
       if (progress.completed[m.id]) g.append(svgElement('text', { class: 'station-text', x: 10.5, y: 20 }, '✓'));
       g.append(svgElement('text', { class: 'node-code', x: 27, y: 20 }, m.code));
-      if (m.optional) g.append(svgElement('text', { class: 'node-option', x: 177, y: 19 }, '発展'));
+      if (m.optional) g.append(svgElement('text', { class: 'node-option', x: 177, y: 19 }, m.support ? '補助' : '発展'));
       g.append(svgElement('text', { class: 'node-title', x: 13, y: 39 }, m.title));
       g.append(svgElement('text', { class: 'node-sub', x: 13, y: 54 }, m.subtitle));
       g.addEventListener('click', () => select(m.id, { focus: matchMedia('(max-width: 840px)').matches, fromMap: true }));
@@ -123,7 +125,7 @@
   }
   function renderList() {
     const items = data.milestones.filter(m => filter === 'all' || m.track === filter);
-    $('milestone-list').innerHTML = items.map(m => `<button class="list-item${selected === m.id ? ' selected' : ''}" style="--track:${tracks.get(m.track).color}" data-select="${m.id}" aria-pressed="${selected === m.id}"><span class="list-code">${m.code}</span><span><strong>${escape(m.title)}</strong><small>${escape(m.subtitle)}${m.optional ? ' · 発展' : ''}</small></span><span class="list-check" aria-label="${progress.completed[m.id] ? '学習完了' : '未完了'}">${progress.completed[m.id] ? '✓' : ''}</span></button>`).join('');
+    $('milestone-list').innerHTML = items.map(m => `<button class="list-item${selected === m.id ? ' selected' : ''}" style="--track:${trackColor(m.track)}" data-select="${m.id}" aria-pressed="${selected === m.id}"><span class="list-code">${m.code}</span><span><strong>${escape(m.title)}</strong><small>${escape(m.subtitle)}${m.optional && !m.support ? ' · 発展' : ''}</small></span><span class="list-check" aria-label="${progress.completed[m.id] ? '学習完了' : '未完了'}">${progress.completed[m.id] ? '✓' : ''}</span></button>`).join('');
     $('no-results').hidden = items.length > 0;
     $('milestone-list').querySelectorAll('[data-select]').forEach(button => button.addEventListener('click', () => select(button.dataset.select, { focus: matchMedia('(max-width: 840px)').matches })));
   }
@@ -138,18 +140,21 @@
   }
   function renderDetail() {
     const m = byId.get(selected);
-    const index = data.milestones.indexOf(m);
+    // Support exercises are available by direct selection, but ordinary
+    // previous/next navigation follows the concrete implementation path.
+    const navigation = data.milestones.filter(item => !item.support || item.id === m.id);
+    const index = navigation.indexOf(m);
     const dependencies = m.deps.map(id => `<button data-dependency="${id}">${byId.get(id).code} ${escape(byId.get(id).title)}${progress.completed[id] ? ' ✓' : ''}</button>`).join('');
     const references = m.refs.map(id => {
       const [name, url, section] = data.references[id];
       return `<div class="reference"><a href="${escape(url)}" target="_blank" rel="noopener noreferrer">${escape(name)}</a><p>${escape(section)}</p></div>`;
     }).join('');
     const allChecked = keysFor(m).every(key => progress.checks[key]);
-    $('detail').style.setProperty('--track', tracks.get(m.track).color);
+    $('detail').style.setProperty('--track', trackColor(m.track));
     $('detail').innerHTML = `
       <div class="detail-meta"><span class="milestone-code">${m.code} / ${tracks.get(m.track).short}</span><span class="evidence-badge">${evidenceNames[m.evidence]}</span></div>
       <h2 id="detail-title">${escape(m.title)}</h2><p class="detail-subtitle">${escape(m.subtitle)} · 目安 ${escape(m.size)}</p>
-      <p class="detail-goal">${escape(m.goal)}</p>
+      ${m.support ? '<p class="boundary"><strong>補助課題・後でOK</strong>いまは飛ばしてNICや通信の実装へ進めます。必要な項目だけ後から参照してください。</p>' : ''}<p class="detail-goal">${escape(m.goal)}</p>
       <div class="prerequisites">前提：${dependencies || 'ここから始められます'}${m.deps.length && !ready(m) ? '<br>前提のチェックが未完了でも、内容は先に読めます。' : ''}</div>
       <section class="detail-section"><h3><span class="section-label">LEARN</span>先に知っておくこと</h3><div class="concepts">${m.concepts.map(s => `<span>${escape(s)}</span>`).join('')}</div></section>
       <section class="detail-section"><h3><span class="section-label">BUILD</span>手で書く・確かめる小課題</h3>${checklist(m, 'task', m.tasks)}</section>
@@ -160,7 +165,7 @@
       <section class="detail-section"><h3><span class="section-label">SOURCE</span>コードとの接点</h3><div class="file-links">${m.files.map(file => `<a href="https://github.com/puppypepper/papi_os/blob/${data.source}/${encodeURI(file)}" target="_blank" rel="noopener noreferrer">${escape(file)}</a>`).join('')}</div>${m.proposed ? `<p class="proposed">${escape(m.proposed)}。配置は実装時に決める候補です。</p>` : ''}</section>
       <section class="detail-section"><h3><span class="section-label">WITH AI</span>最初の相談を、そのまま</h3><div class="prompt-box"><p id="ai-prompt">${escape(promptFor(m))}</p><button class="secondary" id="copy-prompt">学習プロンプトをコピー</button><span id="copy-status" role="status" class="saved-note"></span></div></section>
       <section class="detail-section"><label class="note-label" for="milestone-note">学習メモ</label><textarea class="note-input" id="milestone-note" maxlength="10000" placeholder="わかったこと、まだ曖昧なこと、確認したログ…">${escape(progress.notes[m.id] || '')}</textarea><p class="saved-note" id="note-status">${storageWarning ? '保存できない場合は進捗を書き出してください。' : 'このブラウザだけに自動保存します。'}</p></section>
-      <div class="detail-nav"><button class="secondary" id="previous" ${index === 0 ? 'disabled' : ''}>前の課題</button><span class="saved-note">${index + 1} / ${data.milestones.length}</span><button class="secondary" id="next" ${index === data.milestones.length - 1 ? 'disabled' : ''}>次の課題</button></div>`;
+      <div class="detail-nav"><button class="secondary" id="previous" ${index === 0 ? 'disabled' : ''}>前の課題</button><span class="saved-note">${index + 1} / ${navigation.length}</span><button class="secondary" id="next" ${index === navigation.length - 1 ? 'disabled' : ''}>次の課題</button></div>`;
     $('detail').querySelectorAll('[data-dependency]').forEach(button => button.addEventListener('click', () => select(button.dataset.dependency, { focus: true })));
     $('detail').querySelectorAll('[data-check]').forEach(input => input.addEventListener('change', () => {
       const focusKey = input.dataset.check;
@@ -189,8 +194,8 @@
         status.textContent = ' 選択した文章を手動でコピーしてください';
       }
     });
-    $('previous').addEventListener('click', () => select(data.milestones[index - 1].id, { focus: true }));
-    $('next').addEventListener('click', () => select(data.milestones[index + 1].id, { focus: true }));
+    $('previous').addEventListener('click', () => select(navigation[index - 1].id, { focus: true }));
+    $('next').addEventListener('click', () => select(navigation[index + 1].id, { focus: true }));
   }
   function renderProgress() {
     const total = allowedChecks.size;
@@ -218,7 +223,7 @@
     });
     if (render) { renderMap(); renderList(); }
   }
-  $('track-filters').innerHTML = data.tracks.map(t => `<button class="filter" data-filter="${t.id}" aria-pressed="false"><span class="filter-mark" style="--track:${t.color}" aria-hidden="true"></span>${escape(t.name)}</button>`).join('');
+  $('track-filters').innerHTML = data.tracks.map(t => `<button class="filter" data-filter="${t.id}" aria-pressed="false"><span class="filter-mark" style="--track:${trackColor(t.id)}" aria-hidden="true"></span>${escape(t.name)}</button>`).join('');
   document.querySelectorAll('[data-filter]').forEach(button => button.addEventListener('click', () => setFilter(button.dataset.filter)));
   function setView(nextView) {
     view = nextView;
@@ -229,7 +234,7 @@
   $('list-view').addEventListener('click', () => setView('list'));
   $('continue').addEventListener('click', () => {
     const next = data.milestones.find(m => !m.optional && !progress.completed[m.id] && ready(m));
-    select((next || data.milestones.find(m => !progress.completed[m.id]) || data.milestones[0]).id, { focus: true });
+    select((next || data.milestones.find(m => !m.support && !progress.completed[m.id] && ready(m)) || data.milestones.find(m => !m.support && !progress.completed[m.id]) || data.milestones[0]).id, { focus: true });
   });
   addEventListener('hashchange', () => { if (byId.has(location.hash.slice(1))) select(location.hash.slice(1), { focus: true }); });
   $('export-progress').addEventListener('click', () => {
