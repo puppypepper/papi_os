@@ -33,19 +33,15 @@ jobs:
       - name: Configure Pages
         uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
 
-      # Publish only the standalone HTML pages from docs/. The site root
-      # redirects to the boot datasheet so the bare Pages URL isn't a 404.
+      # Publish HTML and an explicit list of companion assets, rather than
+      # recursively copying docs/ and exposing source Markdown. The learning
+      # roadmap is now the landing page; the existing boot datasheet keeps
+      # its original URL. All assets use relative paths for project Pages.
       - name: Assemble site
         run: |
           mkdir -p _site
           cp docs/*.html _site/
-          cat > _site/index.html <<'EOF'
-          <!doctype html>
-          <meta charset="utf-8">
-          <title>papi_os docs</title>
-          <meta http-equiv="refresh" content="0; url=boot-and-bus.html">
-          <a href="boot-and-bus.html">Boot Datasheet</a>
-          EOF
+          cp docs/roadmap.css docs/roadmap.js docs/roadmap-data.js docs/favicon.svg _site/
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0

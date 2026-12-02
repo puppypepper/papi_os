@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="自分で書いて、動かして、説明する。papi_osのネットワークスタック、Rustアプリ、HTTP通信、可視化へ進むインタラクティブな学習ロードマップ。">
+  <meta name="theme-color" content="#f4f6fa">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <title>papi_os / Learning Roadmap</title>
+  <link rel="stylesheet" href="roadmap.css">
+  <script src="roadmap-data.js" defer></script>
+  <script src="roadmap.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#detail">課題の詳細へ</a>
+  <header class="topbar">
+    <a class="brand" href="./" aria-label="papi_os ロードマップ ホーム"><span class="brand-mark" aria-hidden="true">p_</span>papi_os<span class="brand-sub"> / learning lab</span></a>
+    <nav aria-label="関連ページ"><a href="boot-and-bus.html">Boot Datasheet</a><a href="https://github.com/puppypepper/papi_os">GitHub</a></nav>
+  </header>
+  <main>
+    <section class="intro" aria-labelledby="page-title">
+      <div class="intro-copy">
+        <div class="eyebrow"><span class="tiny-square" aria-hidden="true"></span> BUILD IT. RUN IT. UNDERSTAND IT.</div>
+        <h1 id="page-title">一枚のパケットから、<br><span>見えるOS</span>まで。</h1>
+        <p class="lede">手で書く楽しさを残して、知らないことは一つずつ。<br class="desktop-break">自作ネットワークスタック、Rustアプリ、HTTP通信へ進む学習地図。</p>
+        <div class="intro-actions"><button id="continue" class="primary">次の小課題をひらく</button><a class="quiet-link" href="#approach">この地図の使い方</a></div>
+      </div>
+      <aside class="destination" aria-label="目指す実行の流れ">
+        <div class="destination-top"><span class="eyebrow">THE DESTINATION</span><span class="tag">目標 / 未実装</span></div>
+        <div class="terminal-line"><span aria-hidden="true">$</span> papi-app http-get</div>
+        <div class="stack-flow"><span>Rust app</span><i aria-hidden="true"></i><span>TCP / IP</span><i aria-hidden="true"></i><span>NIC</span><i aria-hidden="true"></i><span>HTTP</span></div>
+        <p>通信も、メモリも、タスクも。<br>「なぜ動いた？」をたどれる実験室へ。</p>
+        <div class="destination-bottom"><span>WRITE</span><span>OBSERVE</span><span>EXPLAIN</span></div>
+      </aside>
+    </section>
+
+    <section class="workspace" aria-labelledby="map-heading">
+      <div class="workspace-heading"><div><div class="eyebrow">YOUR LEARNING MAP</div><h2 id="map-heading">つながりを見て、次の一歩を選ぶ。</h2></div><div class="progress-summary"><span id="progress-label">学習チェック 0 / 0</span><progress id="overall-progress" value="0" max="1" aria-label="学習チェックの進捗"></progress><small>進捗はこのブラウザに保存</small></div></div>
+      <div class="toolbar">
+        <div class="track-filters" role="group" aria-label="分野で絞り込む"><button class="filter active" data-filter="all" aria-pressed="true">すべて</button><div id="track-filters" class="filter-items"></div></div>
+        <div class="view-controls" role="group" aria-label="表示形式"><button id="map-view" class="view-button active" aria-pressed="true">マップ</button><button id="list-view" class="view-button" aria-pressed="false">一覧</button></div>
+      </div>
+      <div class="learning-layout">
+        <div class="map-column">
+          <div class="map-caption"><span>学習の依存関係</span><span>ノードを選ぶと小課題が開きます</span></div>
+          <div id="map-panel"><div class="map-scroll" tabindex="0" role="region" aria-label="学習マップ。狭い画面では横スクロールできます"><svg id="roadmap" viewBox="0 0 800 980" aria-label="papi_osの学習ロードマップ"></svg></div><p class="map-hint">線は前提となる課題。色は分野。V01は土台の確認後から並行して進められます。</p></div>
+          <div id="list-panel" hidden><div id="milestone-list"></div><p id="no-results" hidden>該当する課題はありません。</p></div>
+          <div class="map-legend"><span><i class="legend-existing"></i>ソースに実装あり</span><span><i class="legend-partial"></i>一部あり・要確認</span><span><i class="legend-planned"></i>これから作る</span><span><i class="legend-optional"></i>発展課題</span></div>
+          <p class="source-note">コード確認: <a href="https://github.com/puppypepper/papi_os/tree/4a60e67">4a60e67</a> · 2026-12-03<br>実装状況はソースを読んだ時点の記録です。実機・QEMUでの検証済みを意味しません。</p>
+        </div>
+        <article class="detail" id="detail" tabindex="-1" aria-labelledby="detail-title"></article>
+      </div>
+    </section>
+
+    <section class="approach" id="approach" aria-labelledby="approach-heading">
+      <div class="eyebrow">A SMALL LOOP, A REAL UNDERSTANDING</div><h2 id="approach-heading">AIと一緒に、自分の手で進める。</h2>
+      <div class="approach-grid">
+        <div><span class="step-icon" aria-hidden="true">?</span><h3>まず、仕組みを知る</h3><p>予備知識と一次資料の読む場所を確認。処理の流れを説明してもらい、図に描く。</p></div>
+        <div><span class="step-icon" aria-hidden="true">{ }</span><h3>小さく、自分で書く</h3><p>一度に取り組むのは小課題ひとつ。詰まったらヒント、疑似コード、最小例の順に助けを増やす。</p></div>
+        <div><span class="step-icon" aria-hidden="true">✓</span><h3>動かして、説明する</h3><p>ログ・テスト・pcapで確かめる。なぜ動いたかを言葉にしてから、次のノードへ進む。</p></div>
+      </div>
+      <div class="scope-note"><strong>最初のゴール</strong><p>QEMUの1種類のNIC、固定IPv4、制御できるローカルHTTPサーバー。通信の中核を自作し、周辺のツールや参考実装は活用する。最初のRustアプリはカーネル内の<code>no_std</code>タスク。独立ELF・ユーザーモード・DNSは、その先の発展課題です。</p></div>
+    </section>
+
+    <section class="save-section" aria-labelledby="save-heading"><div><h2 id="save-heading">学習の続きは、ここから。</h2><p>チェック・メモはこの端末のブラウザ内だけに保存します。端末を移るときはJSONで持ち出せます。</p></div><div class="save-actions"><button id="export-progress" class="secondary">進捗を書き出す</button><label class="secondary file-button" for="import-progress">進捗を読み込む</label><input id="import-progress" type="file" accept="application/json,.json" hidden></div></section>
+    <p id="feedback" role="status" aria-live="polite"></p>
+    <noscript><p class="noscript">このロードマップの操作にはJavaScriptが必要です。<a href="https://github.com/puppypepper/papi_os/blob/main/docs/network-stack-roadmap.md">テキスト版ロードマップ</a>も参照できます。</p></noscript>
+  </main>
+  <footer><a class="brand" href="./">papi_os<span class="brand-sub"> / a work in understanding</span></a><span>この地図は計画です。OSのライブ実行表示ではありません。</span></footer>
+</body>
+</html>

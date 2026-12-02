@@ -1,5 +1,28 @@
 # PAPI_OS
 
+## Learning roadmap
+
+[Interactive learning roadmap](https://puppypepper.github.io/papi_os/) —
+from the current kernel to a self-written network stack, Rust applications,
+HTTP communication, and a trace-driven educational OS. The roadmap is in
+Japanese and includes small exercises, verification criteria, primary
+references, and browser-local progress/notes with JSON export and import.
+
+The first Rust application runs as a `no_std` kernel task. Separately built
+ELF applications and protected user-mode execution are later milestones;
+ordinary Rust `std` binaries are not supported by the current kernel.
+
+The site is static HTML/CSS/JavaScript in `docs/`. To preview locally:
+
+```sh
+python3 -m http.server 8000 --directory docs
+```
+
+Edit `docs/roadmap-data.js` to update the curriculum. Source-code observations
+are separate from personal learning checkmarks; recheck the kernel and update
+the source revision when changing those observations. GitHub Pages publishes
+the site when documentation changes are pushed to `main`.
+
 ## pre-requisites
 
 - qemu
