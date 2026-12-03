@@ -66,6 +66,7 @@ fn kernel_main(boot_info: &'static BootInfo) -> ! {
     // Enable hardware interrupts only after the GDT, IDT, and PIC are ready.
     x86_64::instructions::interrupts::enable();
 
+    // PCI base class 0x02 identifies network controllers.
     let pci_device_configs: Vec<PciDeviceConfig> = scan_pci_bus();
     let network_device_option: Option<&PciDeviceConfig> =
         pci_device_configs.iter().find(|x| x.class == 0x02);
