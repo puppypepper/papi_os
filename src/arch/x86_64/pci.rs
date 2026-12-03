@@ -94,3 +94,20 @@ fn read_config(bus: u8, device: u8, func: u8, offset: u8) -> u32 {
 
     port_data
 }
+
+/// Returns true if a raw PCI BAR describes memory space (MMIO).
+///
+/// BAR stands for Base Address Register. It is a PCI configuration-space
+/// register that records the base address and attributes of a device resource,
+/// such as the NIC's control-register region, in memory or I/O address space.
+///
+/// Bit 0 selects the address space: 0 means memory, and 1 means I/O ports.
+/// The mask `0x1` keeps only bit 0, so a zero result identifies a memory BAR.
+/// For a 64-bit BAR, pass its lower 32-bit word, which contains these attributes.
+///
+/// This checks the address-space type only. A zero value also returns true,
+/// even if no resource is implemented or assigned. Extracting the base address
+/// and mapping the MMIO region into virtual memory are separate steps.
+pub fn is_memory_bar(val: u32) -> bool {
+    val & 0x0000_0001 == 0
+}
