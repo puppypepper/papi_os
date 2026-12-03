@@ -18,6 +18,8 @@ run-command = [
     "format=raw,file={}",
     "-serial",
     "stdio",
+#    "-nic",
+#    "none",
 ]
 
 [dependencies]
