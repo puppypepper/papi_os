@@ -7,7 +7,7 @@ extern crate alloc;
 use crate::arch::x86_64::gdt::init_gdt;
 use crate::arch::x86_64::hlt_loop;
 use crate::arch::x86_64::interrupts::init_idt;
-use crate::arch::x86_64::pci::{is_memory_bar, scan_pci_bus, PciDeviceConfig};
+use crate::arch::x86_64::pci::{is_memory_bar, memory_bar_address_type, memory_bar_base_address, scan_pci_bus, PciDeviceConfig};
 use crate::arch::x86_64::pic::init_pics;
 use crate::memory::{init_heap, BootInfoFrameAllocator, PageMapper, PhysicalMemoryOffest};
 use crate::task::executor::btree_map_executor::BTreeMapExecutor;
@@ -74,7 +74,13 @@ fn kernel_main(boot_info: &'static BootInfo) -> ! {
         Some(network_device_option) => {
             let nic_bar0: u32 = network_device_option.read_bar0();
 
-            serial_println!("NIC BAR0: {:#010x}, memory={}", nic_bar0, is_memory_bar(nic_bar0));
+            serial_println!(
+                "NIC BAR0: {:#010x}, memory={}, base_address={:#010x}, bit_type={:?}",
+                nic_bar0,
+                is_memory_bar(nic_bar0),
+                memory_bar_base_address(nic_bar0),
+                memory_bar_address_type(nic_bar0),
+            );
         }
         None => {
             serial_println!("No network device found.");
