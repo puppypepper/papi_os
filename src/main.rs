@@ -7,7 +7,9 @@ extern crate alloc;
 use crate::arch::x86_64::gdt::init_gdt;
 use crate::arch::x86_64::hlt_loop;
 use crate::arch::x86_64::interrupts::init_idt;
-use crate::arch::x86_64::pci::{is_memory_bar, memory_bar_address_type, memory_bar_base_address, scan_pci_bus, PciDeviceConfig};
+use crate::arch::x86_64::pci::{
+    is_memory_bar, memory_bar_address_type, memory_bar_base_address, scan_pci_bus, PciDeviceConfig,
+};
 use crate::arch::x86_64::pic::init_pics;
 use crate::memory::{init_heap, BootInfoFrameAllocator, PageMapper, PhysicalMemoryOffest};
 use crate::task::executor::btree_map_executor::BTreeMapExecutor;

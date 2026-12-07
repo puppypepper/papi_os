@@ -118,7 +118,7 @@ pub fn memory_bar_base_address(val: u32) -> u32 {
 
 pub fn memory_bar_address_type(val: u32) -> Result<BarAddressType, MemoryBarError> {
     if !is_memory_bar(val) {
-        return Err(MemoryBarError::NotMemoryBar)
+        return Err(MemoryBarError::NotMemoryBar);
     }
 
     let type_shifted = (val & 0x0000_0006) >> 1;
