@@ -85,24 +85,17 @@ fn kernel_main(boot_info: &'static BootInfo) -> ! {
 
             let nic_mmio_phys: u64;
             match memory_bar_address_type(nic_bar0) {
-                Ok(address_type) => {
-                    match address_type {
-                        BarAddressType::Bit32 => {
-                            // A 32-bit memory BAR holds the whole base address in
-                            // this one word. Widen it to u64 losslessly because
-                            // paging APIs take 64-bit physical addresses.
-                            nic_mmio_phys = u64::from(memory_bar_base_address(nic_bar0));
-                            serial_println!(
-                                "NIC MMIO phys: {:#018x}",
-                                nic_mmio_phys,
-                            );
-                        }
-                        BarAddressType::Bit64 => {
-                            // The upper 32 bits live in BAR1 (config offset 0x14),
-                            // so BAR0 alone is an incomplete address.
-                            panic!("NIC BAR0 is a 64-bit memory BAR; reading BAR1 is not supported yet");
-                        }
-                    }
+                Ok(BarAddressType::Bit32) => {
+                    // A 32-bit memory BAR holds the whole base address in
+                    // this one word. Widen it to u64 losslessly because
+                    // paging APIs take 64-bit physical addresses.
+                    nic_mmio_phys = u64::from(memory_bar_base_address(nic_bar0));
+                    serial_println!("NIC MMIO phys: {:#018x}", nic_mmio_phys,);
+                }
+                Ok(BarAddressType::Bit64) => {
+                    // The upper 32 bits live in BAR1 (config offset 0x14),
+                    // so BAR0 alone is an incomplete address.
+                    panic!("NIC BAR0 is a 64-bit memory BAR; reading BAR1 is not supported yet");
                 }
                 Err(e) => {
                     // An I/O BAR or an unsupported memory type encoding must
