@@ -1,0 +1,554 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="papi_os のページング（PageMapper・physical_memory_offset）と e1000 NIC の BAR0 / MMIO が、仮想アドレスと物理アドレスの間でどうつながるかを段階的に可視化する。">
+<meta name="theme-color" content="#f4f6fa">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<title>papi_os / Paging &amp; NIC MMIO</title>
+<script src="roadmap-theme.js"></script>
+<style>
+  /*
+    Layout concept: one persistent address map (virtual space | page-table
+    band | physical space) that a 7-step list drives. Each step marks some
+    diagram parts as active and dims the rest, and swaps the detail article.
+    The palette matches roadmap.css so the theme selector feels shared.
+  */
+  :root{
+    color-scheme: light;
+    --bg:#f4f6fa; --paper:#fff; --ink:#192539; --muted:#59687c; --line:#dce2ec;
+    --blue:#505ed5; --tint:#eef0ff; --green:#148777; --orange:#c56a2f; --code:#f6f8fc;
+    --mono: ui-monospace, SFMono-Regular, Consolas, monospace;
+  }
+  :root[data-theme="dark"]{
+    color-scheme: dark;
+    --bg:#101723; --paper:#192332; --ink:#e5ecf6; --muted:#a8b6ca; --line:#34445a;
+    --blue:#a9b6ff; --tint:#293451; --green:#74d7bc; --orange:#f2b580; --code:#141d2a;
+  }
+  *{ box-sizing:border-box; }
+  body{ margin:0; background:var(--bg); color:var(--ink); font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans JP",sans-serif; line-height:1.75; }
+  a{ color:var(--blue); text-underline-offset:4px; }
+  code,.mono{ font-family:var(--mono); }
+  :focus-visible{ outline:3px solid var(--blue); outline-offset:3px; }
+
+  .topbar{ max-width:1280px; margin:auto; padding:14px 32px; display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:16px; border-bottom:1px solid var(--line); }
+  .brand{ display:flex; align-items:center; gap:10px; font-family:var(--mono); font-weight:700; color:var(--ink); text-decoration:none; }
+  .brand-mark{ background:var(--ink); color:var(--bg); width:32px; height:32px; display:grid; place-items:center; border-radius:7px; font-size:18px; }
+  .brand-sub{ font-size:14px; color:var(--muted); font-weight:400; }
+  .topbar nav{ display:flex; flex-wrap:wrap; align-items:center; gap:20px; font-size:14px; }
+  .topbar nav a{ color:var(--muted); text-decoration:none; }
+  .topbar nav a:hover{ color:var(--blue); }
+  .theme-control select{ font:inherit; font-size:14px; min-height:40px; padding:6px 10px; border:1px solid var(--line); border-radius:6px; color:var(--ink); background:var(--paper); }
+  .sr-only{ position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); white-space:nowrap; }
+
+  main{ max-width:1280px; margin:auto; padding:28px 32px 64px; }
+  .eyebrow{ font-family:var(--mono); font-size:12px; font-weight:600; letter-spacing:.11em; color:var(--muted); }
+  h1{ font-size:clamp(28px,3.2vw,42px); letter-spacing:-.04em; line-height:1.45; margin:10px 0; }
+  h1 span{ color:var(--blue); }
+  .lede{ color:var(--muted); max-width:52rem; margin:0 0 10px; }
+  .snapshot{ font-size:12px; color:var(--muted); border:1px dashed var(--line); border-radius:6px; padding:8px 12px; display:inline-block; }
+
+  .card{ background:var(--paper); border:1px solid var(--line); border-radius:12px; margin-top:28px; overflow:clip; }
+  .card > header{ padding:20px 24px 14px; border-bottom:1px solid var(--line); }
+  .card > header h2{ font-size:20px; margin:4px 0 0; letter-spacing:-.02em; }
+
+  /* Step explorer: step list | diagram, then the detail article under it. */
+  .explorer{ display:grid; grid-template-columns:230px minmax(0,1fr); }
+  @media (max-width:860px){ .explorer{ grid-template-columns:1fr; } }
+  .steps{ list-style:none; margin:0; padding:12px; border-right:1px solid var(--line); display:flex; flex-direction:column; gap:4px; }
+  @media (max-width:860px){ .steps{ border-right:0; border-bottom:1px solid var(--line); } }
+  .steps button{ all:unset; box-sizing:border-box; width:100%; cursor:pointer; padding:8px 10px; border-radius:6px; font-size:13px; line-height:1.5; color:var(--muted); display:flex; gap:8px; }
+  .steps button .n{ font-family:var(--mono); font-weight:700; }
+  .steps button:hover{ background:var(--tint); color:var(--ink); }
+  .steps button[aria-current="step"]{ background:var(--blue); color:var(--paper); font-weight:600; }
+  .steps button:focus-visible{ outline:3px solid var(--blue); outline-offset:2px; }
+  .stage{ overflow-x:auto; padding:12px; }
+  .stage svg{ display:block; width:100%; min-width:820px; height:auto; }
+  .stage-nav{ display:flex; justify-content:space-between; align-items:center; gap:10px; padding:0 16px 12px; font-size:12px; color:var(--muted); }
+  .stage-nav button{ font:inherit; font-size:13px; border:1px solid var(--line); background:var(--paper); color:var(--ink); border-radius:6px; padding:6px 12px; cursor:pointer; }
+  .stage-nav button:disabled{ opacity:.4; cursor:default; }
+
+  /* Diagram parts. data-state is set by the step script. */
+  svg text{ fill:var(--ink); font-size:12px; }
+  svg .addr{ font-family:var(--mono); font-size:11.5px; font-weight:600; }
+  svg .sub{ fill:var(--muted); font-size:11px; }
+  svg .col-title{ font-size:13px; font-weight:700; }
+  svg .box{ fill:var(--paper); stroke:var(--line); stroke-width:1.5; }
+  svg .inner{ fill:var(--bg); stroke:var(--line); }
+  svg .band{ fill:var(--tint); stroke:none; }
+  svg .planned{ stroke-dasharray:6 4; }
+  svg .arrow{ fill:none; stroke:var(--blue); stroke-width:2.2; }
+  svg .arrow.observed{ stroke:var(--green); stroke-width:2.8; }
+  svg .arrow.plan{ stroke:var(--orange); stroke-dasharray:7 5; }
+  svg .fill-direct{ fill:var(--blue); opacity:.10; }
+  svg .chip{ fill:var(--ink); }
+  svg .chip-text{ fill:var(--paper); font-family:var(--mono); font-size:11px; font-weight:700; }
+  .part{ transition:opacity .3s ease; }
+  .part[data-state="dim"]{ opacity:.18; }
+  .part[data-state="active"] .box,.part[data-state="active"].box{ stroke:var(--blue); stroke-width:2.5; }
+  .part[data-state="active"] .box.warn{ stroke:var(--orange); }
+  @media (prefers-reduced-motion:reduce){ .part{ transition:none; } }
+
+  .legend{ display:flex; flex-wrap:wrap; gap:6px 18px; padding:10px 24px 14px; border-top:1px solid var(--line); font-size:12px; color:var(--muted); }
+  .legend i{ display:inline-block; width:22px; height:0; border-top:3px solid; vertical-align:middle; margin-right:6px; }
+
+  .detail{ border-top:1px solid var(--line); padding:20px 24px 24px; }
+  .detail article[hidden]{ display:none; }
+  .detail h3{ margin:0 0 4px; font-size:18px; }
+  .detail p{ margin:8px 0; max-width:60rem; }
+  .badge{ display:inline-block; font-size:11px; font-weight:600; border-radius:4px; padding:1px 8px; border:1px solid; margin-right:6px; }
+  .b-obs{ color:var(--green); }
+  .b-src{ color:var(--blue); }
+  .b-todo{ color:var(--orange); }
+  pre{ background:var(--code); border:1px solid var(--line); border-radius:8px; padding:12px 14px; overflow-x:auto; font-size:12.5px; line-height:1.6; margin:10px 0; }
+  .file{ font-family:var(--mono); font-size:12px; color:var(--muted); }
+  .callout{ border-left:3px solid var(--orange); background:var(--tint); padding:10px 14px; border-radius:0 6px 6px 0; margin:12px 0; font-size:14px; }
+
+  /* Tools: BAR decoder and page-walk calculator. */
+  .tools{ display:grid; grid-template-columns:1fr 1fr; gap:0; }
+  @media (max-width:960px){ .tools{ grid-template-columns:1fr; } }
+  .tool{ padding:20px 24px 24px; min-width:0; }
+  .tool + .tool{ border-left:1px solid var(--line); }
+  @media (max-width:960px){ .tool + .tool{ border-left:0; border-top:1px solid var(--line); } }
+  .tool h3{ margin:0 0 6px; font-size:16px; }
+  .tool label{ font-size:13px; color:var(--muted); display:block; margin:8px 0 4px; }
+  .tool input{ font-family:var(--mono); font-size:14px; width:100%; max-width:22rem; padding:8px 10px; border:1px solid var(--line); border-radius:6px; background:var(--paper); color:var(--ink); }
+  .bits{ display:grid; grid-template-columns:repeat(32,minmax(0,1fr)); gap:2px; margin:12px 0 4px; font-family:var(--mono); }
+  .bit{ text-align:center; border-radius:3px; padding:4px 0 2px; font-size:12px; font-weight:700; border:1px solid var(--line); }
+  .bit small{ display:block; font-size:8px; font-weight:400; color:var(--muted); }
+  .f-base{ background:var(--tint); }
+  .f-pre{ background:color-mix(in srgb, var(--green) 18%, transparent); }
+  .f-type{ background:color-mix(in srgb, var(--orange) 22%, transparent); }
+  .f-space{ background:color-mix(in srgb, var(--blue) 30%, transparent); }
+  .walk{ display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:4px; margin:12px 0; font-family:var(--mono); }
+  .walk div{ border:1px solid var(--line); border-radius:6px; padding:6px 4px; text-align:center; font-size:13px; font-weight:700; }
+  .walk small{ display:block; font-size:10px; font-weight:400; color:var(--muted); }
+  .walk .skip{ opacity:.45; }
+  dl.result{ display:grid; grid-template-columns:max-content 1fr; gap:2px 14px; font-size:13px; margin:8px 0 0; }
+  dl.result dt{ color:var(--muted); }
+  dl.result dd{ margin:0; font-family:var(--mono); overflow-wrap:anywhere; }
+  .err{ color:var(--orange); font-size:13px; }
+
+  table{ border-collapse:collapse; width:100%; font-size:13px; }
+  th,td{ text-align:left; padding:9px 12px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th{ font-size:12px; color:var(--muted); font-weight:600; }
+  .table-wrap{ overflow-x:auto; padding:4px 12px 12px; }
+  .refs{ padding:14px 24px 20px; font-size:13px; }
+  .refs li{ margin:4px 0; }
+</style>
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="./" aria-label="papi_os ロードマップ ホーム"><span class="brand-mark" aria-hidden="true">p_</span>papi_os<span class="brand-sub"> / learning lab</span></a>
+  <nav aria-label="関連ページ"><a href="./">Roadmap</a><a href="boot-and-bus.html">Boot Datasheet</a><a href="https://github.com/puppypepper/papi_os">GitHub</a><label class="theme-control"><span class="sr-only">表示テーマ</span><select id="theme-select"><option value="system">OSに合わせる</option><option value="light">ライト</option><option value="dark">ダーク</option></select></label></nav>
+</header>
+
+<main>
+  <div class="eyebrow">F02 NIC DISCOVERY → N01 DMA / MMIO</div>
+  <h1>仮想アドレスから、<span>NIC のレジスタ</span>まで。</h1>
+  <p class="lede">PCI で見つけた e1000 の BAR0 が指す物理アドレスに、カーネルがどうやって仮想アドレス経由で届くのか。<code>physical_memory_offset</code>・<code>PageMapper</code>・<code>translate_addr</code> の役割を一枚の地図で追います。</p>
+  <p class="snapshot">基準：<code>feature/nic</code> の <code>9572b55</code>（Add translate_addr）時点のコードと、QEMU（<code>-nic user,model=e1000</code>）での実行ログ。<code>map_physical_page</code> は実装済みですが、まだ呼び出していません。</p>
+
+  <section class="card" aria-labelledby="map-heading">
+    <header><div class="eyebrow">ADDRESS MAP · 縮尺なし</div><h2 id="map-heading">7 ステップで、アドレスの行き先をたどる</h2></header>
+    <div class="explorer">
+      <ol class="steps" id="steps" aria-label="ステップ"></ol>
+      <div>
+        <div class="stage">
+          <svg viewBox="0 0 1000 600" role="img" aria-labelledby="svg-title" id="diagram">
+            <title id="svg-title">仮想アドレス空間と物理アドレス空間の対応図。中央のページテーブルが変換を担う。</title>
+            <defs>
+              <marker id="ah-blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--blue)"/></marker>
+              <marker id="ah-green" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--green)"/></marker>
+              <marker id="ah-orange" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--orange)"/></marker>
+            </defs>
+
+            <text class="col-title" x="40" y="32">仮想アドレス空間（下位半分）</text>
+            <text class="col-title" x="500" y="32" text-anchor="middle">変換</text>
+            <text class="col-title" x="660" y="32">物理アドレス空間</text>
+
+            <!-- Page-table band: every virtual access crosses it. -->
+            <g class="part" data-part="pt-band">
+              <rect class="band" x="410" y="48" width="180" height="520" rx="10"/>
+              <text x="500" y="128" text-anchor="middle" class="sub">ページテーブル</text>
+              <text x="500" y="146" text-anchor="middle" class="addr">L4 → L3 → L2 → L1</text>
+            </g>
+            <g class="part" data-part="cr3">
+              <rect class="chip" x="465" y="62" width="70" height="26" rx="5"/>
+              <text class="chip-text" x="500" y="80" text-anchor="middle">CR3</text>
+            </g>
+
+            <!-- Direct map: virtual [offset, offset + max_phys) -> physical [0, max_phys). -->
+            <g class="part" data-part="direct-band">
+              <polygon class="fill-direct" points="340,115 660,115 660,345 340,345"/>
+              <text x="500" y="250" text-anchor="middle" class="addr" style="fill:var(--blue)">virt = phys + offset</text>
+            </g>
+
+            <!-- Virtual side -->
+            <g class="part" data-part="v-other">
+              <rect class="box" x="40" y="50" width="300" height="50" rx="6"/>
+              <text class="addr" x="52" y="70">0x0000_0000_0000_0000 〜</text>
+              <text class="sub" x="52" y="88">カーネル本体・スタックなど（bootloader 配置）</text>
+            </g>
+            <g class="part" data-part="v-direct">
+              <rect class="box" x="40" y="115" width="300" height="230" rx="6"/>
+              <text class="addr" x="52" y="135">0x0000_0180_0000_0000 〜</text>
+              <text class="sub" x="52" y="153">直マップ：物理メモリ全体の「窓」</text>
+            </g>
+            <g class="part" data-part="v-pt">
+              <rect class="box inner" x="60" y="172" width="260" height="50" rx="5"/>
+              <text class="addr" x="72" y="192">offset + (CR3 の物理アドレス)</text>
+              <text class="sub" x="72" y="210">L4 テーブルを読み書きする窓</text>
+            </g>
+            <g class="part" data-part="v-alias">
+              <rect class="box inner" x="60" y="262" width="260" height="56" rx="5"/>
+              <text class="addr" x="72" y="283">0x0000_0180_febc_0000</text>
+              <text class="sub" x="72" y="302">NIC レジスタへの既存エイリアス</text>
+            </g>
+            <g class="part" data-part="v-demo">
+              <rect class="box" x="40" y="365" width="300" height="46" rx="6"/>
+              <text class="addr" x="52" y="384">0x0000_4444_4444_0000</text>
+              <text class="sub" x="52" y="401">map_page のデモ（4 KiB）</text>
+            </g>
+            <g class="part" data-part="v-heap">
+              <rect class="box" x="40" y="425" width="300" height="50" rx="6"/>
+              <text class="addr" x="52" y="445">0x0000_5555_0000_0000</text>
+              <text class="sub" x="52" y="463">カーネルヒープ（100 KiB）</text>
+            </g>
+            <g class="part" data-part="v-mmio">
+              <rect class="box warn planned" x="40" y="490" width="300" height="56" rx="6"/>
+              <text class="addr" x="52" y="511">0x0000_6666_0000_0000（候補）</text>
+              <text class="sub" x="52" y="530">NIC 専用 MMIO マッピング・未実装</text>
+            </g>
+            <text class="sub" x="40" y="580">… 0x0000_7fff_ffff_ffff（上位半分は省略）</text>
+
+            <!-- Physical side -->
+            <g class="part" data-part="p-ram">
+              <rect class="box" x="660" y="115" width="300" height="230" rx="6"/>
+              <text class="addr" x="672" y="135">0x0000_0000 〜</text>
+              <text class="sub" x="672" y="153">RAM（memory map の Usable 領域ほか）</text>
+            </g>
+            <g class="part" data-part="p-pt">
+              <rect class="box inner" x="680" y="172" width="260" height="50" rx="5"/>
+              <text class="addr" x="692" y="192">L4 テーブルのフレーム</text>
+              <text class="sub" x="692" y="210">CR3 が指す 4 KiB</text>
+            </g>
+            <g class="part" data-part="p-frames">
+              <rect class="box inner" x="680" y="240" width="260" height="88" rx="5"/>
+              <text class="addr" x="692" y="262">割り当てたフレーム</text>
+              <text class="sub" x="692" y="280">BootInfoFrameAllocator が</text>
+              <text class="sub" x="692" y="297">Usable 領域から 4 KiB ずつ配る</text>
+              <text class="sub" x="692" y="314">（ヒープ・デモ・新しいページテーブル）</text>
+            </g>
+            <text class="sub" x="810" y="392" text-anchor="middle">…（間は省略）…</text>
+            <g class="part" data-part="p-nic">
+              <rect class="box" x="660" y="430" width="300" height="116" rx="6"/>
+              <text class="addr" x="672" y="452">0xfebc_0000 – 0xfebd_ffff</text>
+              <text class="sub" x="672" y="471">e1000 のレジスタ（BAR0, 128 KiB）</text>
+              <text class="sub" x="672" y="489">RAM ではなく NIC が応答する MMIO</text>
+              <text class="addr" x="672" y="520">+0x0008 STATUS（読み取り専用）</text>
+            </g>
+            <text class="sub" x="660" y="580">PCI 00:03.0 · 8086:100e (82540EM)</text>
+
+            <!-- Arrows -->
+            <g class="part" data-part="a-cr3"><path class="arrow" d="M535 75 C 610 75, 610 197, 678 197" marker-end="url(#ah-blue)"/></g>
+            <g class="part" data-part="a-pt"><path class="arrow" d="M322 197 L 678 197" marker-end="url(#ah-blue)"/></g>
+            <g class="part" data-part="a-demo"><path class="arrow" d="M340 388 C 500 388, 520 272, 678 272" marker-end="url(#ah-blue)"/></g>
+            <g class="part" data-part="a-heap"><path class="arrow" d="M340 450 C 520 450, 520 300, 678 300" marker-end="url(#ah-blue)"/></g>
+            <g class="part" data-part="a-alias"><path class="arrow observed" d="M322 290 C 500 290, 500 465, 658 465" marker-end="url(#ah-green)"/></g>
+            <g class="part" data-part="a-plan"><path class="arrow plan" d="M340 518 C 500 518, 500 505, 658 505" marker-end="url(#ah-orange)"/></g>
+          </svg>
+        </div>
+        <div class="stage-nav"><button type="button" id="prev">← 前へ</button><span id="counter" aria-live="polite"></span><button type="button" id="next">次へ →</button></div>
+      </div>
+    </div>
+    <div class="legend">
+      <span><i style="border-color:var(--blue)"></i>ページテーブルによる変換</span>
+      <span><i style="border-color:var(--green)"></i>QEMU で観測した変換</span>
+      <span><i style="border-color:var(--orange);border-top-style:dashed"></i>予定（未実装）</span>
+    </div>
+
+    <div class="detail" id="detail">
+      <article data-step="0" data-title="PCI で BAR0 を読む" data-parts="p-nic">
+        <h3>1. PCI で NIC を見つけ、BAR0 を読む</h3>
+        <span class="badge b-obs">観測済み</span>
+        <p>CPU は I/O ポート <code>0xCF8</code>（アドレス）と <code>0xCFC</code>（データ）を通して PCI コンフィグ空間を読みます。class <code>0x02</code>（ネットワークコントローラ）で絞り込んだ 00:03.0 の、オフセット <code>0x10</code> にある BAR0 の値は <code>0xfebc0000</code> でした。</p>
+        <p>BAR0 は「アドレスそのもの」ではなく、属性ビットとベースアドレスが詰め込まれた値です。bit 0 = 0 なのでメモリ BAR、bit 2:1 = 00 なので 32-bit、マスク <code>0xFFFF_FFF0</code> をかけた結果がベースアドレスになります。下の BAR デコーダで、ビットの内訳を確認できます。</p>
+<pre>let nic_bar0: u32 = network_device_option.read_bar0();   // config offset 0x10
+match memory_bar_address_type(nic_bar0) {
+    Ok(BarAddressType::Bit32) =&gt; {
+        nic_mmio_phys = u64::from(memory_bar_base_address(nic_bar0));
+    }
+    // Bit64 と Err は panic（マップしない）
+}</pre>
+        <p class="file">src/main.rs · src/arch/x86_64/pci.rs</p>
+      </article>
+
+      <article data-step="1" data-title="物理アドレス空間" data-parts="p-ram p-pt p-frames p-nic" hidden>
+        <h3>2. RAM と NIC は同じ「物理アドレス空間」に並ぶ</h3>
+        <span class="badge b-src">仕様・ソースから</span>
+        <p>物理アドレスは「どのメモリチップの何番地か」ではなく、CPU が出すアドレスの番号です。番号ごとに応答する相手が決まっていて、低いアドレスの多くは RAM が、<code>0xfebc0000</code> からの 128 KiB は e1000 が応答します。これが MMIO（Memory-Mapped I/O）です。</p>
+        <p>そのため、<code>0xfebc0000 + 0x8</code> を「メモリとして」読むと、RAM の中身ではなく NIC の STATUS レジスタの現在値が返ります。読むだけで副作用があるレジスタもあるので、普通の RAM と同じ扱い（キャッシュ・まとめ読み・最適化による省略）は許されません。</p>
+        <p class="file">BAR0 サイズ 0x20000 は QEMU hw/net/e1000.c、STATUS = 0x0008 は Intel 8254x マニュアル §13.4.2</p>
+      </article>
+
+      <article data-step="2" data-title="physical_memory_offset" data-parts="v-direct direct-band p-ram v-alias v-pt p-pt p-frames" hidden>
+        <h3>3. physical_memory_offset：物理メモリ全体への「窓」</h3>
+        <span class="badge b-obs">オフセット値は観測から算出</span> <span class="badge b-src">ページ構成は bootloader ソースから</span>
+        <p>ページングが有効な CPU は、物理アドレスを直接指定できません。そこで bootloader（0.9.34、<code>map_physical_memory</code> 機能）は、物理アドレス <code>0 〜 max_phys_addr</code> をまとめて仮想アドレス <code>offset 〜</code> に写しておき、その <code>offset</code> を <code>BootInfo</code> で渡してくれます。</p>
+<pre>virtual = physical + physical_memory_offset
+0x0000_0180_febc_0000 = 0xfebc_0000 + 0x0000_0180_0000_0000</pre>
+        <p>今回のオフセット <code>0x0000_0180_0000_0000</code> は、translate_addr のログ（仮想 <code>0x180febc0000</code> → 物理 <code>0xfebc0000</code>）の差から求めた値です。bootloader のソースによると、この窓は 2 MiB ページで <code>PRESENT | WRITABLE</code> だけを付けて作られ、キャッシュ無効のフラグ（PCD/PWT）は付いていません。</p>
+        <p class="file">src/main.rs · ~/.cargo/registry/…/bootloader-0.9.34/src/main.rs</p>
+      </article>
+
+      <article data-step="3" data-title="PageMapper の初期化" data-parts="cr3 a-cr3 pt-band v-direct v-pt a-pt p-pt" hidden>
+        <h3>4. PageMapper：今動いているページテーブルを手に入れる</h3>
+        <span class="badge b-src">実装済み</span>
+        <p>CR3 レジスタには、現在の L4 テーブルの<strong>物理</strong>アドレスが入っています。しかしカーネルのコードは仮想アドレスでしかメモリを触れません。そこで直マップの窓を使い、「物理アドレス + offset」の仮想アドレスから L4 テーブルを読み書きします。</p>
+<pre>let (level4_table_frame, _) = Cr3::read();                  // 物理アドレス
+let virtual_address = offset + level4_table_frame.start_address().as_u64();
+let page_table_ptr: *mut PageTable = virtual_address.as_mut_ptr();
+OffsetPageTable::new(&amp;mut *page_table_ptr, offset)          // PageMapper の中身</pre>
+        <p><code>OffsetPageTable</code> は L3・L2・L1 テーブルをたどるときにも同じ「+ offset」を使います。<code>PageMapper</code> はそれを包んで、<code>main.rs</code> から x86_64 クレートの型を隠すファサードです。</p>
+        <p class="file">src/memory/page_mapper.rs（init_page_mapper, active_level4_table）</p>
+      </article>
+
+      <article data-step="4" data-title="map_page とヒープ" data-parts="pt-band v-demo v-heap a-demo a-heap p-ram p-frames" hidden>
+        <h3>5. map_page：新しい RAM フレームを割り当ててつなぐ</h3>
+        <span class="badge b-obs">実行済み</span>
+        <p><code>map_page</code> は行き先の物理フレームを<strong>アロケータから新しく取ってきて</strong>、仮想ページにつなぎます。ヒープ（<code>init_heap</code>）とデモページはこの方式です。どの物理フレームが選ばれるかは問題ではなく、「未使用の RAM」でありさえすればよいからです。</p>
+        <p>途中の L3/L2/L1 テーブルが存在しない場合、<code>map_to</code> はそのテーブル用のフレームもアロケータから取ります。最後に <code>flush()</code> で TLB の古い変換を捨てます。</p>
+        <p class="file">src/memory/page_mapper.rs（map_page）· src/memory.rs（init_heap）</p>
+      </article>
+
+      <article data-step="5" data-title="translate_addr で確認" data-parts="pt-band v-direct v-alias a-alias p-nic" hidden>
+        <h3>6. translate_addr：CPU と同じ道を、読むだけでたどる</h3>
+        <span class="badge b-obs">観測済み</span>
+        <p><code>translate_addr</code> は、CPU が TLB ミスのときに行うページテーブルの探索（L4 → L3 → L2 → L1）をソフトウェアで再現します。ページテーブルを読むだけなので、マッピングは変わらず、行き先のメモリ（ここでは NIC）にも触れません。</p>
+<pre>NIC direct-map alias: virt=0x00000180febc0000 -&gt; Some(PhysAddr(0xfebc0000))</pre>
+        <p>結果が <code>Some</code> だったので、直マップの窓はすでに NIC のレジスタまで届いていることが分かりました。下のページウォーク計算機に <code>0x0000_0180_febc_0000</code> を入れると、L4 = 3、L3 = 3、L2 = 501 となり、bootloader の 2 MiB ページなので L2 で探索が止まります。</p>
+        <p class="file">src/memory/page_mapper.rs（translate_addr）· src/main.rs</p>
+      </article>
+
+      <article data-step="6" data-title="map_physical_page（次）" data-parts="pt-band v-mmio a-plan p-nic v-alias a-alias" hidden>
+        <h3>7. map_physical_page：決まった物理フレームにつなぐ（次の一歩）</h3>
+        <span class="badge b-todo">実装済み・未呼び出し</span>
+        <p><code>map_page</code> と違い、<code>map_physical_page</code> は行き先の物理フレームを<strong>呼び出し側が指定</strong>します。NIC のレジスタは <code>0xfebc0000</code> にしか存在しないので、新しいフレームを割り当てても意味がありません。アロケータは、途中のページテーブルが足りないときにだけ使われます。</p>
+<pre>unsafe fn map_physical_page(
+    &amp;mut self,
+    virt_addr_raw: u64,      // 例: 0x0000_6666_0000_0000（未使用だと実行時に確認していない候補）
+    phys_addr_raw: u64,      // nic_mmio_phys = 0xfebc_0000
+    flags: PageTableFlags,   // PRESENT | WRITABLE | キャッシュ属性（未決定）
+    frame_allocator: &amp;mut BootInfoFrameAllocator,
+) -&gt; Result&lt;(), MapPhysicalPageError&gt;</pre>
+        <div class="callout"><strong>未解決：同じ物理アドレスへの 2 つのマッピング</strong><br>緑の矢印（既存の直マップ）は PCD/PWT なしで作られています。橙の矢印をキャッシュ無効で作ると、同じ NIC レジスタに属性の異なる 2 つの道ができます。実際のメモリタイプは PAT（ページ側）と MTRR（物理範囲側）の組み合わせで決まりますが、どちらもまだ実測していません。次は <code>Translate::translate()</code> で直マップ側エントリのページサイズとフラグを確認します。</div>
+        <p class="file">src/memory/page_mapper.rs（map_physical_page）</p>
+      </article>
+    </div>
+  </section>
+
+  <section class="card" aria-labelledby="tools-heading">
+    <header><div class="eyebrow">TRY IT</div><h2 id="tools-heading">ビットを分解して確かめる</h2></header>
+    <div class="tools">
+      <div class="tool">
+        <h3>BAR デコーダ</h3>
+        <p class="sub" style="color:var(--muted);font-size:13px;margin:0">PCI コンフィグ空間から読んだ 32-bit の BAR 値を、属性とベースアドレスに分けます。</p>
+        <label for="bar-input">BAR の生の値（16 進）</label>
+        <input id="bar-input" value="0xfebc0000" spellcheck="false" autocomplete="off">
+        <div class="bits" id="bar-bits" aria-hidden="true"></div>
+        <div id="bar-result" aria-live="polite"></div>
+      </div>
+      <div class="tool">
+        <h3>ページウォーク計算機</h3>
+        <p class="sub" style="color:var(--muted);font-size:13px;margin:0">仮想アドレスを、各レベルのテーブル番号（0–511）とページ内オフセットに分けます。</p>
+        <label for="va-input">仮想アドレス（16 進、<code>_</code> 区切り可）</label>
+        <input id="va-input" value="0x0000_0180_febc_0000" spellcheck="false" autocomplete="off">
+        <div class="walk" id="walk" aria-hidden="true"></div>
+        <div id="va-result" aria-live="polite"></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="card" aria-labelledby="evidence-heading">
+    <header><div class="eyebrow">EVIDENCE</div><h2 id="evidence-heading">何が確かめられていて、何がまだか</h2></header>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>事実</th><th>値</th><th>根拠</th></tr></thead>
+        <tbody>
+          <tr><td>NIC の位置と種類</td><td class="mono">00:03.0 · 8086:100e · class 0x02</td><td><span class="badge b-obs">観測</span>PCI スキャンのログ</td></tr>
+          <tr><td>BAR0 の生の値</td><td class="mono">0xfebc0000</td><td><span class="badge b-obs">観測</span>カーネルのログ</td></tr>
+          <tr><td>BAR0 の種類</td><td class="mono">memory · 32-bit · non-prefetchable</td><td><span class="badge b-obs">観測値から算出</span>bit 0 / bit 2:1 / bit 3</td></tr>
+          <tr><td>physical_memory_offset</td><td class="mono">0x0000_0180_0000_0000</td><td><span class="badge b-obs">観測値から算出</span>エイリアスのログの差</td></tr>
+          <tr><td>直マップに NIC が含まれる</td><td class="mono">Some(PhysAddr(0xfebc0000))</td><td><span class="badge b-obs">観測</span>translate_addr のログ</td></tr>
+          <tr><td>直マップは 2 MiB ページ・PCD/PWT なし</td><td class="mono">PRESENT | WRITABLE</td><td><span class="badge b-src">ソース</span>bootloader 0.9.34（実行時には未確認）</td></tr>
+          <tr><td>BAR0 のサイズ</td><td class="mono">0x20000 (128 KiB)</td><td><span class="badge b-src">ソース</span>QEMU e1000.c（BAR サイジングでは未確認）</td></tr>
+          <tr><td>STATUS レジスタ</td><td class="mono">BAR0 + 0x0008</td><td><span class="badge b-src">仕様</span>Intel 8254x マニュアル §13.4.2</td></tr>
+          <tr><td>直マップ側の実効メモリタイプ</td><td class="mono">?</td><td><span class="badge b-todo">未検証</span>PAT・MTRR を未読</td></tr>
+          <tr><td>NIC 専用マッピング・STATUS の読み取り</td><td class="mono">—</td><td><span class="badge b-todo">未実装</span>map_physical_page はまだ呼んでいない</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <ul class="refs">
+      <li><a href="https://www.intel.com/content/dam/doc/manual/pci-pci-x-family-gbe-controllers-software-dev-manual.pdf">Intel 8254x Software Developer's Manual</a>（BAR §4.1, MMIO §13.2.1, STATUS §13.4.2）</li>
+      <li><a href="https://docs.rs/x86_64/0.15.4/x86_64/structures/paging/trait.Mapper.html">x86_64 0.15.4 · Mapper</a> / <a href="https://docs.rs/x86_64/0.15.4/x86_64/structures/paging/mapper/trait.Translate.html">Translate</a></li>
+      <li><a href="https://github.com/qemu/qemu/blob/master/hw/net/e1000.c">QEMU hw/net/e1000.c</a> · <a href="https://docs.kernel.org/arch/x86/pat.html">Linux: x86 PAT</a> · <a href="https://os.phil-opp.com/paging-implementation/">Writing an OS in Rust: Paging Implementation</a></li>
+    </ul>
+  </section>
+</main>
+
+<script>
+(() => {
+  'use strict';
+
+  /* ---------- Step explorer ---------- */
+  const articles = [...document.querySelectorAll('#detail article')];
+  const parts = [...document.querySelectorAll('#diagram .part')];
+  const list = document.getElementById('steps');
+  const counter = document.getElementById('counter');
+  const prev = document.getElementById('prev');
+  const next = document.getElementById('next');
+  let current = 0;
+
+  articles.forEach((article, i) => {
+    const li = document.createElement('li');
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.innerHTML = '<span class="n">' + (i + 1) + '</span><span></span>';
+    button.lastChild.textContent = article.dataset.title;
+    button.addEventListener('click', () => show(i));
+    li.appendChild(button);
+    list.appendChild(li);
+  });
+
+  function show(i) {
+    current = Math.max(0, Math.min(articles.length - 1, i));
+    const active = new Set(articles[current].dataset.parts.split(/\s+/));
+    // Parts not listed for this step are dimmed, never hidden, so the
+    // whole address map stays readable as context.
+    parts.forEach(part => { part.dataset.state = active.has(part.dataset.part) ? 'active' : 'dim'; });
+    articles.forEach((article, j) => { article.hidden = j !== current; });
+    list.querySelectorAll('button').forEach((b, j) => {
+      if (j === current) b.setAttribute('aria-current', 'step'); else b.removeAttribute('aria-current');
+    });
+    counter.textContent = (current + 1) + ' / ' + articles.length;
+    prev.disabled = current === 0;
+    next.disabled = current === articles.length - 1;
+  }
+  prev.addEventListener('click', () => show(current - 1));
+  next.addEventListener('click', () => show(current + 1));
+  document.addEventListener('keydown', e => {
+    if (e.target.closest('input, select, textarea')) return;
+    if (e.key === 'ArrowRight') show(current + 1);
+    if (e.key === 'ArrowLeft') show(current - 1);
+  });
+  show(0);
+
+  /* ---------- Helpers ---------- */
+  const parseHex = text => {
+    const clean = text.trim().replace(/_/g, '').replace(/^0x/i, '');
+    if (!/^[0-9a-f]{1,16}$/i.test(clean)) return null;
+    return BigInt('0x' + clean);
+  };
+  const hex = (value, digits) => '0x' + value.toString(16).padStart(digits, '0');
+  const grouped = (value, digits) => {
+    const raw = value.toString(16).padStart(digits, '0');
+    return '0x' + raw.replace(/(?!^)(?=(?:[0-9a-f]{4})+$)/g, '_');
+  };
+  const row = (dt, dd) => '<dt>' + dt + '</dt><dd>' + dd + '</dd>';
+
+  /* ---------- BAR decoder ---------- */
+  const barInput = document.getElementById('bar-input');
+  const barBits = document.getElementById('bar-bits');
+  const barResult = document.getElementById('bar-result');
+
+  function decodeBar() {
+    const value = parseHex(barInput.value);
+    if (value === null || value > 0xffffffffn) {
+      barBits.innerHTML = '';
+      barResult.innerHTML = '<p class="err">32-bit の 16 進数を入力してください（例: 0xfebc0000）。</p>';
+      return;
+    }
+    const v = Number(value);
+    const isIo = (v & 1) === 1;
+    let cells = '';
+    for (let bit = 31; bit >= 0; bit--) {
+      // Field colors follow the memory-BAR layout; an I/O BAR uses
+      // bit 0 for the space and bits 31:2 for its port base.
+      let cls = 'f-base';
+      if (bit === 0) cls = 'f-space';
+      else if (!isIo && (bit === 1 || bit === 2)) cls = 'f-type';
+      else if (!isIo && bit === 3) cls = 'f-pre';
+      else if (isIo && bit === 1) cls = '';
+      cells += '<div class="bit ' + cls + '">' + ((v >>> bit) & 1) + '<small>' + bit + '</small></div>';
+    }
+    barBits.innerHTML = cells;
+
+    let html = '<dl class="result">';
+    if (isIo) {
+      html += row('bit 0', '1 → I/O ポート BAR');
+      html += row('ポートベース', hex(BigInt((v & 0xfffffffc) >>> 0), 8) + '（val &amp; 0xFFFF_FFFC）');
+      html += row('MMIO', 'マップ対象ではない（in/out 命令で使う）');
+    } else {
+      const type = (v & 0x6) >>> 1;
+      const typeText = { 0: '00 → 32-bit', 1: '01 → legacy（1 MiB 未満、未対応）', 2: '10 → 64-bit（上位 32 bit は次の BAR）', 3: '11 → reserved' }[type];
+      html += row('bit 0', '0 → メモリ BAR（MMIO）');
+      html += row('bit 2:1', typeText);
+      html += row('bit 3', ((v >>> 3) & 1) ? '1 → prefetchable' : '0 → non-prefetchable');
+      html += row('ベースアドレス', hex(BigInt((v & 0xfffffff0) >>> 0), 8) + '（val &amp; 0xFFFF_FFF0）');
+      if (v === 0) html += row('注意', '0 は「未実装・未割り当て」の可能性。is_memory_bar は true になる');
+    }
+    barResult.innerHTML = html + '</dl>';
+  }
+  barInput.addEventListener('input', decodeBar);
+  decodeBar();
+
+  /* ---------- Page-walk calculator ---------- */
+  const vaInput = document.getElementById('va-input');
+  const walk = document.getElementById('walk');
+  const vaResult = document.getElementById('va-result');
+  const OFFSET = 0x0000018000000000n; // physical_memory_offset observed in QEMU
+
+  function decodeVa() {
+    const va = parseHex(vaInput.value);
+    if (va === null) {
+      walk.innerHTML = '';
+      vaResult.innerHTML = '<p class="err">64-bit 以内の 16 進数を入力してください。</p>';
+      return;
+    }
+    // x86_64 4-level paging uses 48-bit addresses: bits 63:48 must copy
+    // bit 47 ("canonical"), otherwise VirtAddr::new panics.
+    const upper = va >> 47n;
+    if (upper !== 0n && upper !== 0x1ffffn) {
+      walk.innerHTML = '';
+      vaResult.innerHTML = '<p class="err">非正規（non-canonical）アドレスです：bit 63:48 が bit 47 と一致しません。VirtAddr::new は panic します。</p>';
+      return;
+    }
+    const idx = shift => Number((va >> shift) & 0x1ffn);
+    const l4 = idx(39n), l3 = idx(30n), l2 = idx(21n), l1 = idx(12n);
+    const off = va & 0xfffn;
+    const inDirect = va >= OFFSET && va < OFFSET + (1n << 39n);
+    // The bootloader's direct map uses 2 MiB pages, so the walk stops at
+    // L2 and bits 20:0 become the in-page offset.
+    walk.innerHTML =
+      '<div>' + l4 + '<small>L4 · bit 47:39</small></div>' +
+      '<div>' + l3 + '<small>L3 · bit 38:30</small></div>' +
+      '<div>' + l2 + '<small>L2 · bit 29:21</small></div>' +
+      '<div class="' + (inDirect ? 'skip' : '') + '">' + l1 + '<small>L1 · bit 20:12</small></div>' +
+      '<div>' + hex(off, 3) + '<small>offset · bit 11:0</small></div>';
+    let html = '<dl class="result">';
+    html += row('4 KiB ページ先頭', grouped(va & ~0xfffn, 16));
+    html += row('4 KiB 境界か', off === 0n ? 'はい（Page::from_start_address が通る）' : 'いいえ（UnalignedVirtualAddress になる）');
+    if (inDirect) {
+      html += row('直マップ内なら', 'phys = virt − offset = ' + hex(va - OFFSET, 8));
+      html += row('2 MiB ページ', 'L1 は使わず、bit 20:0 = ' + hex(va & 0x1fffffn, 6) + ' がページ内オフセット');
+    }
+    vaResult.innerHTML = html + '</dl>';
+  }
+  vaInput.addEventListener('input', decodeVa);
+  decodeVa();
+})();
+</script>
+</body>
+</html>
