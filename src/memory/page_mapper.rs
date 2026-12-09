@@ -4,9 +4,7 @@ use crate::memory::page_mapper::MapPhysicalPageError::{
 use crate::memory::BootInfoFrameAllocator;
 use x86_64::registers::control::{Cr3, Cr3Flags};
 use x86_64::structures::paging::mapper::MapToError;
-use x86_64::structures::paging::{
-    FrameAllocator, Mapper, OffsetPageTable, Page, PageTable, PageTableFlags, PhysFrame, Size4KiB,
-};
+use x86_64::structures::paging::{FrameAllocator, Mapper, OffsetPageTable, Page, PageTable, PageTableFlags, PhysFrame, Size4KiB, Translate};
 use x86_64::{PhysAddr, VirtAddr};
 
 // Build a mapper for the page tables that the bootloader already installed.
@@ -171,6 +169,10 @@ impl PageMapper {
         // mapping we just installed.
         flush.flush();
         Ok(())
+    }
+
+    pub fn translate_addr(&self, virt_addr_raw: u64) -> Option<PhysAddr> {
+        self._inner.translate_addr(VirtAddr::new(virt_addr_raw))
     }
 }
 

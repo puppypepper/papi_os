@@ -90,7 +90,7 @@ fn kernel_main(boot_info: &'static BootInfo) -> ! {
                     // this one word. Widen it to u64 losslessly because
                     // paging APIs take 64-bit physical addresses.
                     nic_mmio_phys = u64::from(memory_bar_base_address(nic_bar0));
-                    serial_println!("NIC MMIO phys: {:#018x}", nic_mmio_phys,);
+                    serial_println!("NIC MMIO phys: {:#018x}", nic_mmio_phys);
                 }
                 Ok(BarAddressType::Bit64) => {
                     // The upper 32 bits live in BAR1 (config offset 0x14),
@@ -103,6 +103,8 @@ fn kernel_main(boot_info: &'static BootInfo) -> ! {
                     panic!("NIC BAR0 is not a usable memory BAR: {:?}", e);
                 }
             }
+
+            page_mapper.translate_addr(nic_mmio_phys + physical_memory_offset.as_u64());
         }
         None => {
             serial_println!("No network device found.");
