@@ -7,9 +7,7 @@ extern crate alloc;
 use crate::arch::x86_64::gdt::init_gdt;
 use crate::arch::x86_64::hlt_loop;
 use crate::arch::x86_64::interrupts::init_idt;
-use crate::arch::x86_64::pci::{
-    is_memory_bar, memory_bar_address_type, memory_bar_base_address, scan_pci_bus, PciDeviceConfig,
-};
+use crate::arch::x86_64::pci::{is_memory_bar, memory_bar_address_type, memory_bar_base_address, scan_pci_bus, BarAddressType, MemoryBarError, PciDeviceConfig};
 use crate::arch::x86_64::pic::init_pics;
 use crate::memory::{init_heap, BootInfoFrameAllocator, PageMapper, PhysicalMemoryOffest};
 use crate::task::executor::btree_map_executor::BTreeMapExecutor;
@@ -83,6 +81,24 @@ fn kernel_main(boot_info: &'static BootInfo) -> ! {
                 memory_bar_base_address(nic_bar0),
                 memory_bar_address_type(nic_bar0),
             );
+
+            match memory_bar_address_type(nic_bar0) {
+                Ok(address_type) => {
+                    match address_type {
+                        BarAddressType::Bit32 => {
+                            serial_println!("{:#010x}", u64::from(memory_bar_base_address(nic_bar0)));
+                        }
+                        BarAddressType::Bit64 => {
+                            serial_println!("Unexpected Bit64 BAR.");
+                            panic!();
+                        }
+                    }
+                }
+                Err(e) => {
+                    serial_println!("{:?}", e);
+                    panic!();
+                }
+            }
         }
         None => {
             serial_println!("No network device found.");
