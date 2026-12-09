@@ -83,6 +83,7 @@ fn kernel_main(boot_info: &'static BootInfo) -> ! {
                 is_memory_bar(nic_bar0),
             );
 
+            let nic_mmio_phys: u64;
             match memory_bar_address_type(nic_bar0) {
                 Ok(address_type) => {
                     match address_type {
@@ -90,9 +91,10 @@ fn kernel_main(boot_info: &'static BootInfo) -> ! {
                             // A 32-bit memory BAR holds the whole base address in
                             // this one word. Widen it to u64 losslessly because
                             // paging APIs take 64-bit physical addresses.
+                            nic_mmio_phys = u64::from(memory_bar_base_address(nic_bar0));
                             serial_println!(
                                 "NIC MMIO phys: {:#018x}",
-                                u64::from(memory_bar_base_address(nic_bar0))
+                                nic_mmio_phys,
                             );
                         }
                         BarAddressType::Bit64 => {
