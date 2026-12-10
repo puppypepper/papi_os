@@ -1,6 +1,7 @@
 #![feature(abi_x86_interrupt)]
 #![no_std] // don't link the Rust standard library
 #![no_main] // disable all Rust-level entry points
+#![allow(dead_code)]
 
 extern crate alloc;
 
@@ -142,6 +143,10 @@ fn kernel_main(boot_info: &'static BootInfo) -> ! {
             page_mapper
                 .update_flags(nic_direct_map_virt, mmio_flags)
                 .expect("failed to update flags");
+            serial_println!("Flags updated");
+
+            let entry = page_mapper.look_up_mapping(nic_direct_map_virt);
+            serial_println!("{:?}", entry);
         }
         None => {
             serial_println!("No network device found.");
