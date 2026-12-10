@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="papi_osをNICドライバからHTTP GETまで進めるための、1機能＝1PRのロードマップ。">
+  <meta name="theme-color" content="#f4f6fa">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <title>PR Roadmap / papi_os</title>
+  <script src="roadmap-theme.js"></script>
+  <link rel="stylesheet" href="roadmap.css">
+  <link rel="stylesheet" href="pr.css">
+</head>
+<body>
+  <a class="skip-link" href="#content">本文へ</a>
+  <header class="topbar">
+    <a class="brand" href="./"><span class="brand-mark" aria-hidden="true">p_</span>papi_os<span class="brand-sub"> / learning lab</span></a>
+    <nav aria-label="関連ページ"><a href="./">学習ロードマップ</a><a href="pr-roadmap.html" aria-current="page">PRロードマップ</a><a href="./#glossary">用語集</a><a href="boot-and-bus.html">Boot Datasheet</a><a href="https://github.com/puppypepper/papi_os">GitHub</a><label class="theme-control"><span class="sr-only">表示テーマ</span><select id="theme-select"><option value="system">OSに合わせる</option><option value="light">ライト</option><option value="dark">ダーク</option></select></label></nav>
+  </header>
+
+  <main id="content" class="pr-main">
+    <section class="pr-hero">
+      <div>
+        <div class="eyebrow"><span class="tiny-square" aria-hidden="true"></span> ONE PR = ONE FEATURE</div>
+        <h1>NICの1レジスタから、<br><span>HTTP GET</span>まで13のPR。</h1>
+        <p class="lede">各PRは「マージした時点で、ログかpcapで新しく観察できることが1つ増える」大きさ。CR3を読むだけ、のような部品はPRにせず、それを使う機能のPRの中の1ステップとして扱う。説明ページがあるPRは開いて、図とツールで確かめられる。</p>
+      </div>
+      <aside class="done-card">
+        <h2>PRの単位の決め方</h2>
+        <ul>
+          <li><strong>観察できる</strong>：シリアルログ・pcap・テストのどれかで「できた」が見える</li>
+          <li><strong>独立して検証できる</strong>：次のPRが無くても完了条件を確かめられる</li>
+          <li><strong>学習ロードマップと対応</strong>：F/N/Rのマイルストーンは「理解」の単位、PRは「コード」の単位</li>
+        </ul>
+      </aside>
+    </section>
+
+    <section class="phase" aria-labelledby="phase-a">
+      <div class="eyebrow">PHASE A · NIC DRIVER (e1000)</div>
+      <h2 id="phase-a">NICドライバ：pollingから割り込みまで</h2>
+      <div class="pr-list">
+        <article class="pr-card has-page"><div class="top"><span class="pr-code">PR-01</span><span class="chip now">feature/nic 作業中</span></div><h3>NICのレジスタを読む</h3><p class="feature">BAR0 → 物理アドレス → ページテーブル（CR3〜L1）を確認 → UCで写す → STATUSとMACを読む</p><p class="verify">シリアルにMACとlink状態</p><a class="open" href="pr-01-nic-mmio.html">説明ページを開く →</a></article>
+        <article class="pr-card has-page"><div class="top"><span class="pr-code">PR-02</span><span>N01</span></div><h3>DMA用メモリを用意する</h3><p class="feature">物理的に連続し、物理アドレスが分かり、寿命が保証されたバッファの型</p><p class="verify">全ページでvirt→physが一致</p><a class="open" href="pr-02-dma-memory.html">説明ページを開く →</a></article>
+        <article class="pr-card has-page"><div class="top"><span class="pr-code">PR-03</span><span>N02</span></div><h3>1フレームを送信する</h3><p class="feature">reset・bus master・TXリング・TDT。QEMUのfilter-dumpでpcap</p><p class="verify">Wiresharkに自作フレーム</p><a class="open" href="pr-03-tx.html">説明ページを開く →</a></article>
+        <article class="pr-card has-page"><div class="top"><span class="pr-code">PR-04</span><span>N02</span></div><h3>フレームを受信する</h3><p class="feature">RXリング・RDT返却・長さ検査。手組みARP requestへのreplyを受信</p><p class="verify">連続して何枚も受信できる</p><a class="open" href="pr-04-rx.html">説明ページを開く →</a></article>
+        <article class="pr-card has-page"><div class="top"><span class="pr-code">PR-05</span><span>N02発展</span></div><h3>受信を割り込み駆動にする</h3><p class="feature">INTx → PIC → IDT → Waker → async受信タスク</p><p class="verify">アイドル中はhlt、受信時だけ進む</p><a class="open" href="pr-05-nic-irq.html">説明ページを開く →</a></article>
+      </div>
+    </section>
+
+    <section class="phase" aria-labelledby="phase-b">
+      <div class="eyebrow">PHASE B · PROTOCOL STACK</div>
+      <h2 id="phase-b">プロトコルスタック：ARPからHTTPまで</h2>
+      <div class="pr-list">
+        <article class="pr-card"><div class="top"><span class="pr-code">PR-06</span><span>F01要確認</span></div><h3>時刻と sleep</h3><p class="feature">PIT/TSCからの単調時刻、timer wheelかBTreeMapでsleep Future、timeout</p><p class="verify">sleep(100ms)が実時間と合う</p></article>
+        <article class="pr-card"><div class="top"><span class="pr-code">PR-07</span><span>N03</span></div><h3>ARP</h3><p class="feature">Ethernet parse/build、NetDevice抽象、ARP request/reply、cache・再送・期限</p><p class="verify">10.0.2.2のMACを解決、ARPに応答</p></article>
+        <article class="pr-card"><div class="top"><span class="pr-code">PR-08</span><span>N04</span></div><h3>IPv4 + ICMP</h3><p class="feature">header検証・checksum・宛先判定・fragment破棄、Echo request/reply</p><p class="verify">ゲートウェイへのpingが往復</p></article>
+        <article class="pr-card"><div class="top"><span class="pr-code">PR-09</span><span>N05</span></div><h3>UDP + ソケットAPI</h3><p class="feature">port分配、pseudo-header checksum、send_to/recv_fromのFuture</p><p class="verify">ホストのUDP echoと文字列往復</p></article>
+        <article class="pr-card"><div class="top"><span class="pr-code">PR-10</span><span>R01</span></div><h3>カーネル内アプリ</h3><p class="feature">NICを知らないアプリタスクがソケットAPIだけで通信する</p><p class="verify">2アプリが並行して通信</p></article>
+        <article class="pr-card"><div class="top"><span class="pr-code">PR-11</span><span>R02</span></div><h3>TCP 接続</h3><p class="feature">状態機械、3-way handshake、少量データ、FINでclose</p><p class="verify">pcapでSYN→…→FINが揃う</p></article>
+        <article class="pr-card"><div class="top"><span class="pr-code">PR-12</span><span>R03</span></div><h3>TCP の信頼性</h3><p class="feature">再送タイマ、順序入れ替え、ウィンドウ、損失注入テスト</p><p class="verify">損失率10%でも転送が完了</p></article>
+        <article class="pr-card"><div class="top"><span class="pr-code">PR-13</span><span>R04</span></div><h3>HTTP GET</h3><p class="feature">HTTP/1.1リクエスト組み立て、レスポンス解析、Content-Length</p><p class="verify">ホストのHTTPサーバーからbody表示</p></article>
+      </div>
+    </section>
+
+    <section class="phase" aria-labelledby="phase-c">
+      <div class="eyebrow">PHASE C · OPTIONAL</div>
+      <h2 id="phase-c">その先（必要になったら分割する）</h2>
+      <div class="pr-list">
+        <article class="pr-card"><div class="top"><span class="pr-code">PR-14+</span><span>R05</span></div><h3>DNS / DHCP</h3><p class="feature">名前解決、動的IP</p></article>
+        <article class="pr-card"><div class="top"><span class="pr-code">PR-1x</span><span>R06/R07</span></div><h3>ELF loader / user mode</h3><p class="feature">別ビルドのバイナリ、ring 3、system call</p></article>
+        <article class="pr-card"><div class="top"><span class="pr-code">PR-1x</span><span>V01〜V03</span></div><h3>trace と可視化</h3><p class="feature">packet IDでNIC〜アプリを追うtrace、ブラウザで再生</p></article>
+      </div>
+    </section>
+
+    <p class="note">説明ページの値（BAR0、offset、IRQ番号など）はQEMUでよく見る例。自分のログで置き換えて確かめる前提で書いている。</p>
+  </main>
+  <footer><a class="brand" href="./">papi_os<span class="brand-sub"> / a work in understanding</span></a><span>この地図は計画です。</span></footer>
+</body>
+</html>

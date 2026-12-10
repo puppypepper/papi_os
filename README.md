@@ -15,6 +15,14 @@ The first Rust application runs as a `no_std` kernel task. Separately built
 ELF applications and protected user-mode execution are later milestones;
 ordinary Rust `std` binaries are not supported by the current kernel.
 
+The [PR roadmap](https://puppypepper.github.io/papi_os/pr-roadmap.html) splits
+the same journey into feature-sized pull requests (PR-01 NIC registers through
+PR-13 HTTP GET). PR-01 to PR-05, the NIC driver phase, each have an interactive
+explainer page (`docs/pr-0*.html`) with step-through diagrams and calculators
+for page walks, BARs, PTE flags, descriptor rings and interrupts. The top page
+also carries a bilingual (Japanese/English) glossary; edit its terms in
+`docs/glossary-data.js`.
+
 The site is static HTML/CSS/JavaScript in `docs/`. To preview locally:
 
 ```sh
