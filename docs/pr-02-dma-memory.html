@@ -1,0 +1,309 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="PR-02: NICがDMAで読み書きできる、物理的に連続し、物理アドレスが分かっているバッファを用意する。">
+  <meta name="theme-color" content="#f4f6fa">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <title>PR-02 DMA用メモリを用意する / papi_os</title>
+  <script src="roadmap-theme.js"></script>
+  <link rel="stylesheet" href="roadmap.css">
+  <link rel="stylesheet" href="pr.css">
+  <script src="pr.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#content">本文へ</a>
+  <header class="topbar">
+    <a class="brand" href="./"><span class="brand-mark" aria-hidden="true">p_</span>papi_os<span class="brand-sub"> / learning lab</span></a>
+    <nav aria-label="関連ページ"><a href="./">学習ロードマップ</a><a href="pr-roadmap.html">PRロードマップ</a><a href="./#glossary">用語集</a><a href="boot-and-bus.html">Boot Datasheet</a><a href="https://github.com/puppypepper/papi_os">GitHub</a><label class="theme-control"><span class="sr-only">表示テーマ</span><select id="theme-select"><option value="system">OSに合わせる</option><option value="light">ライト</option><option value="dark">ダーク</option></select></label></nav>
+  </header>
+
+  <main id="content" class="pr-main">
+    <section class="pr-hero">
+      <div>
+        <div class="eyebrow"><span class="tiny-square" aria-hidden="true"></span> <span class="pr-code">PR-02</span> · PHASE A / NIC DRIVER</div>
+        <h1>NICが直接触れる、<br><span>物理的に連続した</span>メモリ。</h1>
+        <p class="lede">NICはCPUのページテーブルを知らない。descriptorに書いた<strong>物理アドレス</strong>へ、CPUを介さずに読み書き（DMA）する。だから「仮想的に連続しているだけ」のVecは渡せない。物理的に連続し、物理アドレスが分かり、NICが使っている間は解放されないバッファを作るのがこのPR。</p>
+        <div class="chips"><span class="chip">学習ロードマップ: N01後半</span><span class="chip">前提: PR-01</span><span class="chip">次: PR-03 送信</span></div>
+      </div>
+      <aside class="done-card">
+        <h2>マージした時点で、できること</h2>
+        <ul>
+          <li>N個の連続した4 KiBフレームを確保し、<code>{ virt, phys, len }</code> を持つ型として返す</li>
+          <li>中身は0で初期化済み。アラインメントを型・assertで保証する</li>
+          <li>全ページで <code>virt_to_phys(virt + i·4096) == phys + i·4096</code> をログで確認</li>
+        </ul>
+        <div class="terminal"><span class="dim">$ cargo run   # 期待するログの形（値は例）</span>
+DMA region: virt=0x0000018000412000 phys=0x0000000000412000 len=0x4000
+  page 0 ok  page 1 ok  page 2 ok  page 3 ok
+TX ring: 8 desc x 16 B = 128 B (TDLEN ok, 16B aligned)</div>
+      </aside>
+    </section>
+
+    <section class="pr-section" aria-labelledby="why">
+      <div class="eyebrow">WHY NOT A VEC?</div>
+      <h2 id="why">6ステップで、「CPUの連続」と「NICの連続」の違いを見る</h2>
+      <div class="stepper" data-stepper>
+        <ol class="step-list">
+          <li data-title="NICは物理アドレスしか知らない" data-detail="CPUの命令は全てMMU（ページテーブル）を通る。NICのbus masterアクセスはMMUを通らず、物理アドレスがそのままメモリコントローラに届く（IOMMUがない構成。QEMUの既定はこれ）。descriptorに仮想アドレスを書くと、NICは<strong>まったく別の物理番地</strong>を読み書きする。">NICはMMUを通らない</li>
+          <li data-title="Vec / Box は仮想的にだけ連続" data-detail="heapは <code>0x4444_4444_0000</code> 以降の仮想範囲で、各4 KiBページは <code>init_heap</code> がframe allocatorから1枚ずつ取ったフレームに写されている。8 KiBのVecは仮想的には連続でも、2枚目のフレームが1枚目の直後にある保証はない。NICに「先頭物理アドレス＋長さ8192」と伝えると、後半は<strong>無関係なフレームを上書き</strong>する。">Vecの落とし穴</li>
+          <li data-title="連続した物理フレームを確保する" data-detail="frame allocatorから連続したN枚を取る。いまの <code>BootInfoFrameAllocator</code> は Usable 領域を<strong>順番に</strong>返す bump 方式なので、連続で呼べば多くの場合は隣り合う。ただし領域の境目をまたぐと飛ぶ。「たまたま連続」を「必ず連続」にするには、取った後で確かめるか、連続を探すAPIを作る。">連続フレームの確保</li>
+          <li data-title="CPUからはdirect map経由で触る" data-detail="確保したフレームには新しいページテーブル操作は要らない。<code>virt = phys + physical_memory_offset</code> でCPUから読み書きできる。これで <code>{virt, phys}</code> の組が手に入る。NICへはphys、Rustのコードではvirt。">direct mapで触る</li>
+          <li data-title="アラインメントと長さの約束" data-detail="e1000のdescriptorリングは先頭が16バイト境界、長さ（TDLEN/RDLEN）は128バイトの倍数 = descriptor 8個単位。受信バッファは RCTL.BSIZE で2048バイトなどに決まる。4 KiBフレームの先頭を使えば16バイト境界は自動で満たされる。">アラインメント</li>
+          <li data-title="所有権と寿命" data-detail="descriptorを渡した瞬間から、そのバッファの所有者はNIC。CPU側のRustコードは<strong>読んでも書いてもいけない</strong>し、解放もしてはいけない。いまのframe allocatorは解放できないので、最初はリングとバッファをカーネルの寿命いっぱい（<code>'static</code>）持つ設計が最も単純。">所有権と寿命</li>
+        </ol>
+        <div class="stage">
+          <div class="stage-svg">
+            <svg viewBox="0 0 960 430" role="img" aria-labelledby="svg2-title">
+              <title id="svg2-title">仮想アドレス、物理フレーム、NICのDMAの関係</title>
+              <defs><marker id="ah2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="context-stroke"/></marker></defs>
+              <!-- CPU / NIC -->
+              <g data-on="*">
+                <rect x="30" y="20" width="150" height="56" rx="6" class="svg-box"/><text x="44" y="44" class="svg-title">CPU</text><text x="44" y="62" class="svg-small">load/store = 仮想</text>
+                <rect x="30" y="330" width="150" height="56" rx="6" class="svg-box" style="stroke:var(--nic-own)"/><text x="44" y="354" class="svg-title">NIC (e1000)</text><text x="44" y="372" class="svg-small">DMA = 物理</text>
+              </g>
+              <g data-on="1 2 3 4" class="virt"><rect x="190" y="30" width="90" height="36" rx="4" class="tint-cur"/><text x="202" y="53" class="svg-label">MMU</text></g>
+
+              <!-- virtual row -->
+              <g data-on="*"><text x="300" y="20" class="svg-title">仮想アドレス</text></g>
+              <g class="virt" data-on="2">
+                <rect x="300" y="34" width="120" height="44" rx="3" class="tint-cur"/><text x="310" y="54" class="svg-label">Vec page 0</text><text x="310" y="70" class="svg-small">heap</text>
+                <rect x="420" y="34" width="120" height="44" rx="3" class="tint-cur"/><text x="430" y="54" class="svg-label">Vec page 1</text><text x="430" y="70" class="svg-small">連続（仮想）</text>
+              </g>
+              <g class="phys" data-on="3 4 5 6">
+                <rect x="580" y="34" width="90" height="44" rx="3" class="tint-cur"/><text x="588" y="60" class="svg-label">dma 0</text>
+                <rect x="670" y="34" width="90" height="44" rx="3" class="tint-cur"/><text x="678" y="60" class="svg-label">dma 1</text>
+                <rect x="760" y="34" width="90" height="44" rx="3" class="tint-cur"/><text x="768" y="60" class="svg-label">dma 2</text>
+                <text x="580" y="94" class="svg-small" style="fill:currentColor">direct map: virt = phys + offset</text>
+              </g>
+
+              <!-- physical frames row -->
+              <g data-on="*"><text x="300" y="168" class="svg-title">物理フレーム（4 KiB）</text></g>
+              <g data-on="*">
+                <rect x="300" y="180" width="60" height="44" class="svg-box"/><text x="308" y="206" class="svg-small">0x40d</text>
+                <rect x="360" y="180" width="60" height="44" class="svg-box"/><text x="368" y="206" class="svg-small">0x40e</text>
+                <rect x="420" y="180" width="60" height="44" class="svg-box"/><text x="428" y="206" class="svg-small">0x40f</text>
+                <rect x="480" y="180" width="60" height="44" class="svg-box"/><text x="488" y="206" class="svg-small">0x410</text>
+                <rect x="540" y="180" width="60" height="44" class="svg-box"/><text x="548" y="206" class="svg-small">0x411</text>
+                <rect x="600" y="180" width="60" height="44" class="svg-box"/><text x="608" y="206" class="svg-small">0x412</text>
+                <rect x="660" y="180" width="60" height="44" class="svg-box"/><text x="668" y="206" class="svg-small">0x413</text>
+                <rect x="720" y="180" width="60" height="44" class="svg-box"/><text x="728" y="206" class="svg-small">0x414</text>
+                <rect x="780" y="180" width="60" height="44" class="svg-box"/><text x="788" y="206" class="svg-small">0x415</text>
+                <rect x="840" y="180" width="60" height="44" class="svg-box"/><text x="848" y="206" class="svg-small">0x416</text>
+                <text x="300" y="242" class="svg-small">フレーム番号（物理アドレス ÷ 4096）</text>
+              </g>
+              <g class="virt" data-on="2">
+                <rect x="300" y="180" width="60" height="44" class="tint-cur"/>
+                <rect x="480" y="180" width="60" height="44" class="tint-cur"/>
+                <path class="arrow" d="M360 78 L330 178" marker-end="url(#ah2)"/>
+                <path class="arrow" d="M480 78 L510 178" marker-end="url(#ah2)"/>
+              </g>
+              <g class="mmio" data-on="2">
+                <rect x="360" y="180" width="60" height="44" fill="var(--nic-own)" fill-opacity=".35"/>
+                <text x="300" y="268" class="svg-small" style="fill:currentColor">NICは「0x40d000 から 8192B」と解釈 → 0x40e（無関係）を上書き！</text>
+                <path class="arrow" d="M120 330 C150 280, 300 260, 340 226" marker-end="url(#ah2)"/>
+              </g>
+              <g class="phys" data-on="3 4 5 6">
+                <rect x="600" y="180" width="60" height="44" class="tint-cur"/>
+                <rect x="660" y="180" width="60" height="44" class="tint-cur"/>
+                <rect x="720" y="180" width="60" height="44" class="tint-cur"/>
+              </g>
+              <g class="phys" data-on="4">
+                <path class="arrow" d="M625 78 L630 178" marker-end="url(#ah2)"/>
+                <path class="arrow" d="M715 78 L690 178" marker-end="url(#ah2)"/>
+                <path class="arrow" d="M805 78 L750 178" marker-end="url(#ah2)"/>
+              </g>
+              <g data-on="1 3 4 5 6" style="color:var(--nic-own)">
+                <path class="arrow" d="M180 356 C420 356, 560 300, 640 228" marker-end="url(#ah2)"/>
+                <text x="250" y="320" class="svg-small" style="fill:currentColor">DMA: descriptorに書いた物理アドレスへ直接</text>
+              </g>
+              <g data-on="1" class="virt"><path class="arrow dashed" d="M180 48 H188"/><path class="arrow" d="M280 48 H298" marker-end="url(#ah2)"/></g>
+
+              <!-- alignment detail -->
+              <g data-on="5">
+                <rect x="580" y="280" width="350" height="110" rx="6" class="svg-box"/>
+                <text x="594" y="302" class="svg-title">dma 0 の中身（例: TXリング）</text>
+                <g class="phys"><rect x="594" y="314" width="40" height="26" class="tint-cur"/><rect x="634" y="314" width="40" height="26" class="tint-cur"/><rect x="674" y="314" width="40" height="26" class="tint-cur"/><rect x="714" y="314" width="40" height="26" class="tint-cur"/><rect x="754" y="314" width="40" height="26" class="tint-cur"/><rect x="794" y="314" width="40" height="26" class="tint-cur"/><rect x="834" y="314" width="40" height="26" class="tint-cur"/><rect x="874" y="314" width="40" height="26" class="tint-cur"/></g>
+                <text x="594" y="356" class="svg-small">desc × 8 = 128 B（16B境界・128Bの倍数）</text>
+                <text x="594" y="374" class="svg-small">残り 3968 B は未使用（最初はそれでよい）</text>
+              </g>
+              <!-- ownership -->
+              <g data-on="6">
+                <rect x="300" y="280" width="260" height="110" rx="6" class="svg-box"/>
+                <text x="314" y="302" class="svg-title">所有者の移り変わり</text>
+                <text x="314" y="326" class="svg-label" style="fill:var(--cpu-own)">CPU</text><text x="356" y="326" class="svg-small">書く・descriptorを埋める</text>
+                <text x="314" y="348" class="svg-label" style="fill:var(--nic-own)">NIC</text><text x="356" y="348" class="svg-small">tail更新〜DDが立つまで</text>
+                <text x="314" y="370" class="svg-label" style="fill:var(--cpu-own)">CPU</text><text x="356" y="370" class="svg-small">DDを見てから回収・再利用</text>
+              </g>
+            </svg>
+          </div>
+          <div class="step-detail" aria-live="polite"></div>
+          <div class="step-controls"><button class="btn" type="button" data-prev>← 前へ</button><button class="btn primary-ish" type="button" data-next>次へ →</button></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="pr-section" aria-labelledby="alloc">
+      <div class="eyebrow">TRY IT · CONTIGUOUS FRAMES</div>
+      <h2 id="alloc">bump allocatorで「連続」が崩れる瞬間</h2>
+      <p class="sub">灰色は予約済み（Usableでない）フレーム。いまの allocator のように先頭から順に1枚ずつ取ると、Usable領域の境目で連続が途切れる。</p>
+      <div class="tool">
+        <div class="row">
+          <label>確保する枚数 <input type="text" id="a-n" value="4" style="min-width:60px"></label>
+          <button class="btn" type="button" id="a-bump">いまの方式で1枚ずつ取る</button>
+          <button class="btn primary-ish" type="button" id="a-contig">連続を探して取る</button>
+          <button class="btn" type="button" id="a-reset">リセット</button>
+        </div>
+        <svg id="a-svg" viewBox="0 0 900 130" style="width:100%;min-width:640px" role="img" aria-label="物理フレームの並び"></svg>
+        <div id="a-out" class="out" aria-live="polite"></div>
+      </div>
+    </section>
+
+    <section class="pr-section" aria-labelledby="size">
+      <div class="eyebrow">TRY IT · RING SIZING</div>
+      <h2 id="size">リングとバッファに、何枚のフレームが要る？</h2>
+      <div class="tool">
+        <div class="row">
+          <label>descriptor数 <input type="text" id="r-n" value="8" style="min-width:60px"></label>
+          <label>バッファ1つのサイズ <input type="text" id="r-b" value="2048" style="min-width:80px"></label>
+        </div>
+        <div id="r-out" class="out" aria-live="polite"></div>
+      </div>
+    </section>
+
+    <section class="pr-section" aria-labelledby="hints">
+      <div class="eyebrow">YOUR TURN · HINTS</div>
+      <h2 id="hints">実装のヒント</h2>
+      <ul class="files card">
+        <li><code>src/memory/dma.rs</code><span>DMA領域の型と確保関数 <span class="badge new">新規候補</span></span></li>
+        <li><code>src/memory/frame_allocator.rs</code><span>連続N枚を取るメソッド、または取った結果の連続性チェック <span class="badge edit">変更</span></span></li>
+        <li><code>src/memory.rs</code><span>公開範囲の整理 <span class="badge edit">変更</span></span></li>
+      </ul>
+      <details class="hint"><summary>型に何を持たせる？ <span class="lv">ヒント1</span></summary><div>
+        <p>最小は <code>virt: u64</code>, <code>phys: u64</code>, <code>len: usize</code>。NICに渡す関数は <code>phys()</code> だけを公開し、CPU側のアクセスは <code>as_mut_slice()</code> のようにvirtから作る。<code>Clone</code>/<code>Copy</code>を実装しないと「同じ領域を2人が持つ」ことを型で防げる。</p>
+      </div></details>
+      <details class="hint"><summary>キャッシュ属性はUCにすべき？ <span class="lv">ヒント2</span></summary><div>
+        <p>x86ではDMAはキャッシュとコヒーレント（NICの書き込みはCPUキャッシュにsnoopされる）なので、DMAバッファはWB（direct mapのまま）でよい。UCが必要なのはMMIOレジスタ（PR-01）。ここがARMなど他アーキテクチャとの大きな違い。</p>
+      </div></details>
+      <details class="hint"><summary>順序の保証は？ <span class="lv">ヒント3</span></summary><div>
+        <p>「descriptorを書く → TDTレジスタに書く」の順序が崩れると、NICが書きかけのdescriptorを読む。x86のストア同士はハードウェア上は順序が保たれる（TSO）が、<strong>コンパイラ</strong>は並べ替え得る。descriptorへの書き込みもvolatileにするか、MMIO書き込みの前に <code>compiler_fence(Ordering::Release)</code> を置く。PR-03で使う。</p>
+      </div></details>
+      <details class="hint"><summary>連続性の確認（疑似コード） <span class="lv">ヒント4</span></summary><div>
+<pre class="code">// Verify that a DMA region is physically contiguous *as the CPU sees it*.
+//
+// The NIC will be told "phys .. phys+len". The CPU accesses the same bytes
+// through `virt`. Both views must name the same memory for every page,
+// otherwise a device write lands somewhere the CPU never looks at (or,
+// worse, inside an unrelated frame such as a page table).
+//
+// We walk the region page by page because contiguity is a per-page
+// property: the first page matching says nothing about the second.
+for i in 0..pages {
+    let v = region.virt + i * 4096;
+    // `virt_to_phys` does a read-only page walk (L4 -> L1), the same
+    // translation the CPU's MMU performs on a TLB miss.
+    let p = page_mapper.virt_to_phys(v);
+    assert_eq!(p, Some(region.phys + i * 4096));
+}</pre>
+      </div></details>
+      <div class="grid-2" style="margin-top:16px">
+        <div class="card"><h3>説明してみる</h3><ul>
+          <li>仮想的に連続したVecは、物理的にも連続している？</li>
+          <li>なぜDMAバッファはWBでよく、MMIOはUCが要る？</li>
+          <li>volatileだけでDMAの同期が完了しないのはなぜ？</li>
+        </ul></div>
+        <div class="card"><h3>このPRでやらないこと</h3><ul>
+          <li>汎用のDMA allocator・解放</li>
+          <li>IOMMU</li>
+          <li>NICの初期化（PR-03）</li>
+        </ul></div>
+      </div>
+    </section>
+
+    <nav class="pr-pager" aria-label="PR間の移動">
+      <a href="pr-01-nic-mmio.html"><small>前のPR</small>← PR-01 NICのレジスタを読む</a>
+      <a class="next" href="pr-03-tx.html"><small>次のPR</small>PR-03 1フレームを送信する →</a>
+    </nav>
+  </main>
+  <footer><a class="brand" href="./">papi_os<span class="brand-sub"> / a work in understanding</span></a><span>QEMUの値は例。自分のログで置き換えて確かめる。</span></footer>
+
+  <script>
+  document.addEventListener('DOMContentLoaded', () => {
+    const $ = id => document.getElementById(id);
+    const ns = 'http://www.w3.org/2000/svg';
+
+    /* ---------- frame strip simulation ----------
+     * 20 frames; some are reserved (not Usable) to create region gaps,
+     * mirroring how BootInfoFrameAllocator skips non-Usable regions. */
+    const RESERVED = new Set([0, 1, 7, 8, 14]);
+    let used, next, last;
+    function reset() { used = new Set(); next = 0; last = []; draw(); $('a-out').innerHTML = ''; }
+    function draw() {
+      const svg = $('a-svg'); svg.textContent = '';
+      for (let i = 0; i < 20; i++) {
+        const r = document.createElementNS(ns, 'rect');
+        const x = 10 + i * 44;
+        r.setAttribute('x', x); r.setAttribute('y', 20); r.setAttribute('width', 40); r.setAttribute('height', 50); r.setAttribute('rx', 4);
+        const fill = RESERVED.has(i) ? 'var(--line)' : last.includes(i) ? 'var(--addr-phys)' : used.has(i) ? 'var(--muted)' : 'var(--paper)';
+        r.setAttribute('fill', fill); r.setAttribute('fill-opacity', last.includes(i) ? .5 : RESERVED.has(i) ? .8 : used.has(i) ? .3 : 1);
+        r.setAttribute('stroke', 'var(--line)');
+        svg.appendChild(r);
+        const t = document.createElementNS(ns, 'text');
+        t.setAttribute('x', x + 6); t.setAttribute('y', 90); t.setAttribute('class', 'svg-small'); t.textContent = '0x' + (0x400 + i).toString(16);
+        svg.appendChild(t);
+        if (RESERVED.has(i)) { const s = document.createElementNS(ns, 'text'); s.setAttribute('x', x + 6); s.setAttribute('y', 50); s.setAttribute('class', 'svg-small'); s.textContent = 'rsv'; svg.appendChild(s); }
+      }
+      const lg = document.createElementNS(ns, 'text'); lg.setAttribute('x', 10); lg.setAttribute('y', 118); lg.setAttribute('class', 'svg-small');
+      lg.textContent = '白=空き  緑=今回取った  灰(薄)=以前に取った  灰(濃)=予約（Usableでない）'; svg.appendChild(lg);
+    }
+    function count() { const n = parseInt($('a-n').value, 10); return Number.isFinite(n) && n > 0 && n <= 10 ? n : null; }
+    $('a-bump').addEventListener('click', () => {
+      const n = count(); if (!n) { $('a-out').innerHTML = '<p class="err">1〜10で入力</p>'; return; }
+      last = [];
+      // Bump: walk forward, skipping reserved frames, one frame per call.
+      while (last.length < n && next < 20) { if (!RESERVED.has(next) && !used.has(next)) { last.push(next); used.add(next); } next++; }
+      const contiguous = last.length === n && last.every((f, i) => i === 0 || f === last[i - 1] + 1);
+      draw();
+      $('a-out').innerHTML = last.length < n ? '<p class="err">フレームが足りない</p>'
+        : `<p>取ったフレーム: ${last.map(f => '0x' + (0x400 + f).toString(16)).join(', ')} → ${contiguous ? '<strong>連続</strong>（たまたま）' : '<strong class="err">連続でない</strong>：予約領域をまたいだ'}</p>`;
+    });
+    $('a-contig').addEventListener('click', () => {
+      const n = count(); if (!n) { $('a-out').innerHTML = '<p class="err">1〜10で入力</p>'; return; }
+      // First fit: find n free, non-reserved frames in a row from `next`.
+      for (let s = next; s + n <= 20; s++) {
+        let ok = true;
+        for (let k = s; k < s + n; k++) if (RESERVED.has(k) || used.has(k)) { ok = false; break; }
+        if (ok) {
+          last = []; for (let k = s; k < s + n; k++) { last.push(k); used.add(k); }
+          next = s + n; draw();
+          $('a-out').innerHTML = `<p>連続 ${n} 枚: 0x${(0x400 + s).toString(16)}000 〜。飛ばしたフレームは無駄になる（bumpは戻らない）。</p>`;
+          return;
+        }
+      }
+      $('a-out').innerHTML = '<p class="err">連続した空きが見つからない</p>';
+    });
+    $('a-reset').addEventListener('click', reset);
+    reset();
+
+    /* ---------- ring sizing ---------- */
+    function sizing() {
+      const n = parseInt($('r-n').value, 10), b = parseInt($('r-b').value, 10);
+      if (!(n > 0) || !(b > 0)) { $('r-out').innerHTML = '<p class="err">正の整数で入力</p>'; return; }
+      const ring = n * 16;
+      const ok = ring % 128 === 0;
+      const bufFrames = Math.ceil(n * b / 4096);
+      const validB = [256, 512, 1024, 2048].includes(b);
+      $('r-out').innerHTML = `<dl>
+        <dt>リングのバイト数</dt><dd>${n} × 16 B = ${ring} B → TDLEN/RDLEN = ${ring}</dd>
+        <dt>128 Bの倍数？</dt><dd>${ok ? 'yes' : '<span class="err">no — descriptor数は8の倍数に</span>'}</dd>
+        <dt>リングのフレーム</dt><dd>${Math.ceil(ring / 4096)} 枚</dd>
+        <dt>バッファのフレーム</dt><dd>${n} × ${b} B = ${n * b} B → ${bufFrames} 枚（${b <= 4096 && 4096 % b === 0 ? '1フレームに' + (4096 / b) + '個詰められる' : 'バッファがフレーム境界をまたぐ。連続確保が必須'}）</dd>
+        <dt>RX BSIZEとして</dt><dd>${validB ? 'BSEX=0 で設定できる値' : '<span class="err">BSEX=0では 256/512/1024/2048 のみ</span>'}</dd>
+      </dl>`;
+    }
+    ['r-n', 'r-b'].forEach(id => $(id).addEventListener('input', sizing)); sizing();
+  });
+  </script>
+</body>
+</html>

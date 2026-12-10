@@ -1,0 +1,282 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="PR-04: e1000のRXリングを初期化し、pollingでフレームを受信して長さを検査し、バッファをNICに返す。">
+  <meta name="theme-color" content="#f4f6fa">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <title>PR-04 フレームを受信する / papi_os</title>
+  <script src="roadmap-theme.js"></script>
+  <link rel="stylesheet" href="roadmap.css">
+  <link rel="stylesheet" href="pr.css">
+  <script src="pr.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#content">本文へ</a>
+  <header class="topbar">
+    <a class="brand" href="./"><span class="brand-mark" aria-hidden="true">p_</span>papi_os<span class="brand-sub"> / learning lab</span></a>
+    <nav aria-label="関連ページ"><a href="./">学習ロードマップ</a><a href="pr-roadmap.html">PRロードマップ</a><a href="./#glossary">用語集</a><a href="boot-and-bus.html">Boot Datasheet</a><a href="https://github.com/puppypepper/papi_os">GitHub</a><label class="theme-control"><span class="sr-only">表示テーマ</span><select id="theme-select"><option value="system">OSに合わせる</option><option value="light">ライト</option><option value="dark">ダーク</option></select></label></nav>
+  </header>
+
+  <main id="content" class="pr-main">
+    <section class="pr-hero">
+      <div>
+        <div class="eyebrow"><span class="tiny-square" aria-hidden="true"></span> <span class="pr-code">PR-04</span> · PHASE A / NIC DRIVER</div>
+        <h1>空のバッファを先に渡し、<br><span>埋まったら返してもらう</span>。</h1>
+        <p class="lede">受信は送信の裏返し。CPUは空のバッファを並べたリングをNICに預けておき、フレームが届くとNICがDMAで書き込んでDDを立てる。CPUはDDを見て中身を取り出し、バッファを<strong>返却</strong>する。返却を忘れると、数枚受信したところで止まる。</p>
+        <div class="chips"><span class="chip">学習ロードマップ: N02</span><span class="chip">前提: PR-03</span><span class="chip">次: PR-05 割り込み</span></div>
+      </div>
+      <aside class="done-card">
+        <h2>マージした時点で、できること</h2>
+        <ul>
+          <li>RXリング（8 desc × 2048 B）を登録し、RCTLで受信を有効化</li>
+          <li>手組みのARP requestを送り、QEMU（slirp）からのARP replyを受信してダンプ</li>
+          <li>長さ・EOP・errorsを検査してから読む。何回でも受信が続く</li>
+        </ul>
+        <div class="terminal"><span class="dim">$ cargo run   # 期待するログの形</span>
+RX[0] len=60 dst=52:54:00:12:34:56 src=52:55:0a:00:02:02 type=0x0806
+RX[1] len=60 ...  (RDT=1)</div>
+      </aside>
+    </section>
+
+    <section class="pr-section" aria-labelledby="ring">
+      <div class="eyebrow">TRY IT · RX RING</div>
+      <h2 id="ring">RDH・RDT・「次に見る場所」の3つ</h2>
+      <p class="sub">初期化で <code>RDH=0, RDT=N−1</code>。NICが書いてよいのは RDH ≦ i ＜ RDT。<strong>RDH == RDT になるとNICは置き場所が無く、届いたフレームを捨てる</strong>（Missed Packets）。</p>
+      <div class="tool">
+        <div class="row">
+          <button class="btn" type="button" data-act="arrive">① 外からフレーム到着</button>
+          <button class="btn" type="button" data-act="burst">①×4 まとめて到着</button>
+          <button class="btn" type="button" data-act="poll">② CPU: DDを見て取り出す</button>
+          <button class="btn" type="button" data-act="give">③ CPU: 返却（RDT更新）</button>
+          <button class="btn" type="button" data-act="reset">リセット</button>
+        </div>
+        <div style="overflow-x:auto"><svg id="rx-ring" style="width:100%;min-width:720px" role="img" aria-label="RXディスクリプタリング"></svg></div>
+        <div id="rx-log" class="terminal" style="min-height:90px" aria-live="polite"></div>
+        <p class="note">色: <span style="color:var(--nic-own)">橙=NICに預けた空バッファ</span> / <span style="color:var(--green)">緑=受信済み(DD=1)</span> / <span style="color:var(--cpu-own)">青=CPUが処理中</span> / 灰=誰にも渡していない1枠。</p>
+      </div>
+    </section>
+
+    <section class="pr-section" aria-labelledby="rctl">
+      <div class="eyebrow">RCTL 0x0100</div>
+      <h2 id="rctl">受信制御レジスタ</h2>
+      <div class="tool">
+        <div class="row"><label>RCTL <input type="text" id="r-in" value="0x04008002" style="min-width:140px"></label><span class="note" style="margin:0;border:0">おすすめ: EN | BAM | BSIZE=2048 | SECRC</span></div>
+        <div id="r-bits" class="bitrow" aria-hidden="true"></div>
+        <div id="r-out" class="out" aria-live="polite"></div>
+      </div>
+      <div class="table-wrap" style="margin-top:14px"><table class="regtable">
+        <thead><tr><th>#</th><th>初期化</th><th>理由</th></tr></thead>
+        <tbody>
+          <tr><td>1</td><td>RAL0/RAH0 に自分のMAC（AV=1）</td><td>PR-01で読んだ値。ユニキャストのフィルタに使われる</td></tr>
+          <tr><td>2</td><td>MTA[0..127] = 0</td><td>マルチキャスト表のゴミで余計なフレームを受けない</td></tr>
+          <tr><td>3</td><td>各desc.addr = バッファの<strong>物理</strong>アドレス、status=0</td><td>空バッファを並べる</td></tr>
+          <tr><td>4</td><td>RDBAL/RDBAH, RDLEN = N×16</td><td>リングを登録</td></tr>
+          <tr><td>5</td><td>RDH = 0, RDT = N−1</td><td>N−1枚をNICに預ける（1枠空けて満杯と空を区別）</td></tr>
+          <tr><td>6</td><td>RCTL（最後）</td><td>ENを立てた瞬間からDMAが始まり得るので、リングが揃ってから</td></tr>
+        </tbody>
+      </table></div>
+    </section>
+
+    <section class="pr-section" aria-labelledby="desc">
+      <div class="eyebrow">LEGACY RX DESCRIPTOR (16 BYTES)</div>
+      <h2 id="desc">descriptorと、受け取ったフレーム</h2>
+      <div class="grid-2">
+        <div class="table-wrap"><table class="regtable">
+          <thead><tr><th>byte</th><th>field</th><th>書く人</th></tr></thead>
+          <tbody>
+            <tr><td>0..7</td><td>buffer address（物理）</td><td>CPU</td></tr>
+            <tr><td>8..9</td><td>length（実際に書いたバイト数）</td><td>NIC</td></tr>
+            <tr><td>10..11</td><td>packet checksum</td><td>NIC</td></tr>
+            <tr><td>12</td><td>status: bit0 DD, bit1 EOP</td><td>NIC</td></tr>
+            <tr><td>13</td><td>errors: CE, SE, SEQ, CXE, RXE…</td><td>NIC</td></tr>
+            <tr><td>14..15</td><td>special（VLAN）</td><td>NIC</td></tr>
+          </tbody>
+        </table></div>
+        <div class="card"><h3>読む前に必ず確かめる</h3><ul>
+          <li><strong>DD</strong>=1：NICが書き終えた。0なら触らない</li>
+          <li><strong>EOP</strong>=1：1枚で完結。0なら複数descにまたがる（このPRでは捨てる）</li>
+          <li><strong>errors</strong>=0：CRCエラー等が無い</li>
+          <li><strong>length ≦ バッファサイズ</strong>：信用しない値として扱う</li>
+          <li>DDを読んだ<strong>後で</strong>中身を読む（読み出し順序）</li>
+        </ul></div>
+      </div>
+      <div class="tool" style="margin-top:14px">
+        <h3>受信例: slirp（10.0.2.2）からのARP reply</h3>
+        <p class="note" style="margin-top:4px">バイトをクリックすると、どのフィールドかが下に出る。SECRC=1なのでFCSは取り除かれて60バイト。</p>
+        <div id="x-dump" class="code" style="font-family:ui-monospace,monospace;font-size:13px;line-height:2;background:var(--code-bg);border:1px solid var(--line);border-radius:8px;padding:10px 14px;overflow-x:auto"></div>
+        <div id="x-out" class="out" aria-live="polite"></div>
+      </div>
+    </section>
+
+    <section class="pr-section" aria-labelledby="hints">
+      <div class="eyebrow">YOUR TURN · HINTS</div>
+      <h2 id="hints">実装のヒント</h2>
+      <ul class="files card">
+        <li><code>src/drivers/e1000/rx.rs</code><span>RX descriptorとリング、<code>poll_receive()</code> <span class="badge new">新規候補</span></span></li>
+        <li><code>src/drivers/e1000.rs</code><span><code>init_rx()</code>、MAC・MTAの設定 <span class="badge edit">変更</span></span></li>
+        <li><code>src/main.rs</code><span>ARP requestの手組み送信 → 受信ループ <span class="badge edit">変更</span></span></li>
+      </ul>
+      <details class="hint"><summary>受信したデータをどう渡す？ <span class="lv">ヒント1</span></summary><div>
+        <p>選択肢は2つ。(a) バッファの中身を <code>Vec&lt;u8&gt;</code> にコピーしてすぐ返却する、(b) 借用（<code>&amp;[u8]</code>）を渡して、借用が終わったら返却する。(a)は単純で、返却忘れが起きにくい。(b)はコピーが無いが、借用中にリングを進められない制約が型に出る。最初は(a)がおすすめ。</p>
+      </div></details>
+      <details class="hint"><summary>「次に見る場所」はどこに持つ？ <span class="lv">ヒント2</span></summary><div>
+        <p>RDHはNICの内部状態。毎回MMIOで読むより、ドライバ側に <code>next</code>（次にDDを確かめるindex）を持ち、返却したらその位置をRDTに書く。<code>next</code> と RDT は常に「1つ違い」になる。</p>
+      </div></details>
+      <details class="hint"><summary>テスト用のARP request <span class="lv">ヒント3</span></summary><div>
+        <p>dst=ff:ff:ff:ff:ff:ff、EtherType 0x0806、HTYPE=1、PTYPE=0x0800、HLEN=6、PLEN=4、OPER=1、SHA=自分のMAC、SPA=10.0.2.15、THA=0、TPA=10.0.2.2。PR-07でparser/builderを書く前の、固定byte列でよい。</p>
+      </div></details>
+      <details class="hint"><summary>受信の流れ（疑似コード） <span class="lv">ヒント4</span></summary><div>
+<pre class="code">// Poll one received frame, if any.
+//
+// Ownership rule: a descriptor belongs to the NIC until it sets DD.
+// Reading `length` or the buffer before seeing DD=1 can observe a
+// half-written frame, because the NIC fills the buffer by DMA while
+// the CPU runs.
+let i = self.next;
+let status = read_volatile(&rx_ring[i].status);
+if status & DD == 0 { return None; }          // nothing new yet
+compiler_fence(Acquire)                        // read DD *before* the data
+let len = read_volatile(&rx_ring[i].length);
+if status & EOP == 0 || errors != 0 || len > BUF_SIZE {
+    drop the frame (count it), but still give the buffer back
+} else {
+    copy rx_buffers[i][..len] into an owned Vec
+}
+rx_ring[i].status = 0                          // forget the old DD
+compiler_fence(Release)
+write_reg(RDT, i)                              // hand slot i back to the NIC
+self.next = (i + 1) % N</pre>
+      </div></details>
+      <div class="grid-2" style="margin-top:16px">
+        <div class="card"><h3>説明してみる</h3><ul>
+          <li>RDTを初期値 N（=0）にすると何が起こる？</li>
+          <li>Ethernetの受信長と、後で見るIPv4 total lengthが違うのはなぜ？</li>
+          <li>返却を忘れたとき、何枚目で受信が止まる？</li>
+        </ul></div>
+        <div class="card"><h3>このPRでやらないこと</h3><ul>
+          <li>割り込み（PR-05）。いまは明示的にpollする</li>
+          <li>ARPの解釈・cache（PR-07）</li>
+          <li>jumbo frame・複数descにまたがるフレーム</li>
+        </ul></div>
+      </div>
+    </section>
+
+    <nav class="pr-pager" aria-label="PR間の移動">
+      <a href="pr-03-tx.html"><small>前のPR</small>← PR-03 1フレームを送信する</a>
+      <a class="next" href="pr-05-nic-irq.html"><small>次のPR</small>PR-05 受信を割り込み駆動にする →</a>
+    </nav>
+  </main>
+  <footer><a class="brand" href="./">papi_os<span class="brand-sub"> / a work in understanding</span></a><span>QEMUの値は例。自分のログで置き換えて確かめる。</span></footer>
+
+  <script>
+  document.addEventListener('DOMContentLoaded', () => {
+    const $ = id => document.getElementById(id);
+    const { parseHex, bitRow, bits } = window.PR;
+
+    /* ---------- RX ring simulator ----------
+     * rdh: where the NIC writes next. rdt: first slot NOT given to the NIC.
+     * next: driver's next slot to check for DD. Invariant after init:
+     * next == (rdt + 1) % N while nothing is being processed. */
+    const N = 8;
+    let s;
+    const log = msg => { const el = $('rx-log'); el.textContent = (msg + '\n' + el.textContent).split('\n').slice(0, 6).join('\n'); };
+    function reset() {
+      s = { rdh: 0, rdt: N - 1, next: 0, seq: 0, missed: 0, holding: null,
+        slots: Array.from({ length: N }, (_, i) => i === N - 1 ? { owner: 'empty', text: '未提供' } : { owner: 'nic', text: '空buf', sub: 'DD=0' }) };
+      $('rx-log').textContent = ''; log(`init: RDH=0 RDT=${N - 1} → ${N - 1}枚をNICに預けた`); draw();
+    }
+    function draw() {
+      window.PR.ring($('rx-ring'), { slots: s.slots, pointers: [
+        { at: s.rdh, label: 'RDH', side: 'top', cls: 'nic' },
+        { at: s.rdt, label: 'RDT', side: 'bottom', cls: 'cpu' },
+        { at: s.next, label: 'next', side: 'top', cls: '' },
+      ] });
+    }
+    function arrive() {
+      if (s.rdh === s.rdt) { s.missed++; log(`NIC: RDH == RDT → 置き場所なし。フレームを捨てた（missed=${s.missed}）`); return; }
+      s.seq++;
+      s.slots[s.rdh] = { owner: 'done', text: `frame ${s.seq}`, sub: 'DD=1 len=60' };
+      log(`NIC: DMAで desc[${s.rdh}] のbufferへ書き、DD=1。RDH=${(s.rdh + 1) % N}`);
+      s.rdh = (s.rdh + 1) % N;
+    }
+    const act = {
+      arrive,
+      burst() { for (let i = 0; i < 4; i++) arrive(); },
+      poll() {
+        if (s.holding !== null) return log('× 先に ③ で返却する');
+        const slot = s.slots[s.next];
+        if (slot.owner !== 'done') return log(`CPU: desc[${s.next}] は DD=0 → まだ何も無い`);
+        slot.owner = 'cpu'; slot.sub = 'copying'; s.holding = s.next;
+        log(`CPU: desc[${s.next}] DD=1 → 長さ検査 → Vecへコピー`);
+      },
+      give() {
+        if (s.holding === null) return log('× 返却するものが無い（② で取り出してから）');
+        const i = s.holding;
+        // Writing RDT=i gives the NIC every slot up to, but not including,
+        // i. So the previously unprovided slot (old RDT) joins the NIC's
+        // range, and slot i becomes the new "one empty slot".
+        s.slots[s.rdt] = { owner: 'nic', text: '空buf', sub: 'DD=0' };
+        s.slots[i] = { owner: 'empty', text: '未提供' };
+        log(`CPU: status=0 → write_reg(RDT, ${i})。旧RDT[${s.rdt}]がNICの持ち物になった`);
+        s.rdt = i; s.next = (i + 1) % N; s.holding = null;
+      },
+      reset,
+    };
+    document.querySelectorAll('[data-act]').forEach(b => b.addEventListener('click', () => { act[b.dataset.act](); draw(); }));
+    reset();
+
+    /* ---------- RCTL ---------- */
+    function rctl() {
+      const v = parseHex($('r-in').value);
+      if (v === null || v > 0xffff_ffffn) { $('r-out').innerHTML = '<p class="err">32bitの16進数</p>'; return; }
+      bitRow($('r-bits'), v, [
+        { hi: 31, lo: 27, name: '…', cls: 'f-sign' }, { hi: 26, lo: 26, name: 'SECRC', cls: 'f-mmio' }, { hi: 25, lo: 25, name: 'BSEX' },
+        { hi: 24, lo: 18, name: '…', cls: 'f-sign' }, { hi: 17, lo: 16, name: 'BSIZE', cls: 'f-mmio' }, { hi: 15, lo: 15, name: 'BAM', cls: 'f-mmio' },
+        { hi: 14, lo: 6, name: '…', cls: 'f-sign' }, { hi: 5, lo: 5, name: 'LPE' }, { hi: 4, lo: 4, name: 'MPE' }, { hi: 3, lo: 3, name: 'UPE' },
+        { hi: 2, lo: 2, name: 'SBP' }, { hi: 1, lo: 1, name: 'EN', cls: 'f-mmio' }, { hi: 0, lo: 0, name: 'rsv' },
+      ]);
+      const bsex = bits(v, 25, 25), bs = Number(bits(v, 17, 16));
+      const size = bsex ? [null, 16384, 8192, 4096][bs] : [2048, 1024, 512, 256][bs];
+      $('r-out').innerHTML = `<dl>
+        <dt>受信</dt><dd>${bits(v, 1, 1) ? '有効' : '<span class="err">EN=0 → 受信しない</span>'}</dd>
+        <dt>broadcast</dt><dd>${bits(v, 15, 15) ? '受け取る（ARP replyの前にARP requestも来る）' : '<span class="err">BAM=0 → broadcastを捨てる</span>'}</dd>
+        <dt>promiscuous</dt><dd>UPE=${bits(v, 3, 3)} MPE=${bits(v, 4, 4)}（最初は0でよい）</dd>
+        <dt>バッファサイズ</dt><dd>${size ? size + ' B — 各バッファをこのサイズで確保' : '<span class="err">予約値</span>'}</dd>
+        <dt>FCS</dt><dd>${bits(v, 26, 26) ? '取り除く（lengthにFCSを含まない）' : '残す（lengthに+4B）'}</dd></dl>`;
+    }
+    $('r-in').addEventListener('input', rctl); rctl();
+
+    /* ---------- received frame viewer ---------- */
+    const F = [
+      ['dst MAC', 6, 'Ethernet: 宛先 = 自分', 'virt'], ['src MAC', 6, 'Ethernet: 送信元 = slirpのゲートウェイ', 'phys'], ['EtherType', 2, '0x0806 = ARP', 'mmio'],
+      ['HTYPE', 2, '1 = Ethernet', ''], ['PTYPE', 2, '0x0800 = IPv4', ''], ['HLEN', 1, 'MACの長さ 6', ''], ['PLEN', 1, 'IPv4の長さ 4', ''],
+      ['OPER', 2, '2 = reply', 'mmio'], ['SHA', 6, '答え: 10.0.2.2 のMAC', 'phys'], ['SPA', 4, '10.0.2.2', 'phys'], ['THA', 6, '問い合わせ元 = 自分のMAC', 'virt'], ['TPA', 4, '10.0.2.15 = 自分', 'virt'], ['padding', 18, '60Bに満たない分の0', ''],
+    ];
+    const bytes = [0x52,0x54,0x00,0x12,0x34,0x56, 0x52,0x55,0x0a,0x00,0x02,0x02, 0x08,0x06, 0x00,0x01, 0x08,0x00, 0x06, 0x04, 0x00,0x02,
+      0x52,0x55,0x0a,0x00,0x02,0x02, 0x0a,0x00,0x02,0x02, 0x52,0x54,0x00,0x12,0x34,0x56, 0x0a,0x00,0x02,0x0f, ...Array(18).fill(0)];
+    const owner = []; let off = 0;
+    F.forEach((f, k) => { for (let i = 0; i < f[1]; i++) owner[off + i] = k; f.push(off); off += f[1]; });
+    const dump = $('x-dump');
+    bytes.forEach((b, i) => {
+      if (i % 16 === 0) { if (i) dump.appendChild(document.createElement('br')); const o = document.createElement('span'); o.textContent = i.toString(16).padStart(4, '0') + '  '; o.style.color = 'var(--muted)'; dump.appendChild(o); }
+      const btn = document.createElement('button');
+      btn.type = 'button'; btn.textContent = b.toString(16).padStart(2, '0');
+      const f = F[owner[i]];
+      btn.className = f[3]; btn.dataset.f = owner[i];
+      btn.style.cssText = 'all:unset;cursor:pointer;padding:0 3px;border-radius:3px;' + (f[3] ? 'color:currentColor;font-weight:700;' : '') + (f[0] === 'padding' ? 'opacity:.4;' : '');
+      btn.addEventListener('click', () => show(owner[i]));
+      dump.appendChild(btn);
+    });
+    function show(k) {
+      const f = F[k];
+      dump.querySelectorAll('button').forEach(b => { b.style.background = Number(b.dataset.f) === k ? 'var(--tint)' : ''; });
+      const val = bytes.slice(f[4], f[4] + f[1]).map(x => x.toString(16).padStart(2, '0')).join(' ');
+      $('x-out').innerHTML = `<dl><dt>field</dt><dd>${f[0]}（offset ${f[4]}, ${f[1]} B）</dd><dt>bytes</dt><dd>${val}</dd><dt>意味</dt><dd>${f[2]}</dd></dl>`;
+    }
+    show(2);
+  });
+  </script>
+</body>
+</html>

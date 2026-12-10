@@ -1,0 +1,289 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="PR-03: e1000をリセットしてTXリングを初期化し、1枚のEthernetフレームを送信してpcapで確かめる。">
+  <meta name="theme-color" content="#f4f6fa">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <title>PR-03 1フレームを送信する / papi_os</title>
+  <script src="roadmap-theme.js"></script>
+  <link rel="stylesheet" href="roadmap.css">
+  <link rel="stylesheet" href="pr.css">
+  <script src="pr.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#content">本文へ</a>
+  <header class="topbar">
+    <a class="brand" href="./"><span class="brand-mark" aria-hidden="true">p_</span>papi_os<span class="brand-sub"> / learning lab</span></a>
+    <nav aria-label="関連ページ"><a href="./">学習ロードマップ</a><a href="pr-roadmap.html">PRロードマップ</a><a href="./#glossary">用語集</a><a href="boot-and-bus.html">Boot Datasheet</a><a href="https://github.com/puppypepper/papi_os">GitHub</a><label class="theme-control"><span class="sr-only">表示テーマ</span><select id="theme-select"><option value="system">OSに合わせる</option><option value="light">ライト</option><option value="dark">ダーク</option></select></label></nav>
+  </header>
+
+  <main id="content" class="pr-main">
+    <section class="pr-hero">
+      <div>
+        <div class="eyebrow"><span class="tiny-square" aria-hidden="true"></span> <span class="pr-code">PR-03</span> · PHASE A / NIC DRIVER</div>
+        <h1>descriptorを置いて、<br><span>tailを進める</span>と、送信が始まる。</h1>
+        <p class="lede">NICのリセット、bus masteringの許可、TXリングの登録。最後にdescriptorを1つ埋めてTDTを1つ進めると、NICがDMAでフレームを読み出して送信する。ホスト側のpcapに自分のフレームが見えたら完成。</p>
+        <div class="chips"><span class="chip">学習ロードマップ: N02</span><span class="chip">前提: PR-01, PR-02</span><span class="chip">次: PR-04 受信</span></div>
+      </div>
+      <aside class="done-card">
+        <h2>マージした時点で、できること</h2>
+        <ul>
+          <li>NICをリセットし、TXリング（8 desc）を登録できる</li>
+          <li>任意のbyte列を1フレームとして送信し、DDビットで完了を確認する</li>
+          <li><code>cargo run</code> で毎回pcapが保存され、Wiresharkで見える</li>
+        </ul>
+        <div class="terminal"><span class="dim">$ tshark -r papi.pcap   # 期待する形</span>
+1 0.000 52:54:00:12:34:56 → Broadcast  0x88b5  60  papi_os hello</div>
+      </aside>
+    </section>
+
+    <section class="pr-section" aria-labelledby="init">
+      <div class="eyebrow">INITIALIZATION ORDER</div>
+      <h2 id="init">初期化の順番（なぜその順番か、まで）</h2>
+      <div class="table-wrap"><table class="regtable">
+        <thead><tr><th>#</th><th>どこに</th><th>何を</th><th>なぜ</th></tr></thead>
+        <tbody>
+          <tr><td>1</td><td>PCI config 0x04 (Command)</td><td>bit1 Memory Space, <strong>bit2 Bus Master</strong> を1に</td><td>bus masterが0だとNICはDMAできない。MMIOを読めていても送信だけ沈黙する典型的な原因</td></tr>
+          <tr><td>2</td><td>IMC 0x00D8</td><td><code>0xFFFF_FFFF</code></td><td>割り込みを全部止めてから触る（IRQはPR-05）</td></tr>
+          <tr><td>3</td><td>CTRL 0x0000</td><td>bit26 RST を1に → 0に戻るまで待つ</td><td>前の状態を捨てる。リセット中のレジスタアクセスは避ける</td></tr>
+          <tr><td>4</td><td>IMC / CTRL</td><td>再びIMC、CTRLに SLU(bit6)·ASDE(bit5)</td><td>リセットで値が戻る。link upを促す</td></tr>
+          <tr><td>5</td><td>TDBAL/TDBAH 0x3800/04</td><td>リングの<strong>物理</strong>アドレス下位/上位</td><td>PR-02の <code>phys</code>。virtを書くと別の番地を読む</td></tr>
+          <tr><td>6</td><td>TDLEN 0x3808</td><td>desc数 × 16（128の倍数）</td><td>リングの大きさ</td></tr>
+          <tr><td>7</td><td>TDH/TDT 0x3810/18</td><td>両方 0</td><td>head == tail = 「NICに渡したものは無い」</td></tr>
+          <tr><td>8</td><td>TCTL 0x0400</td><td>EN(1) | PSP(3) | CT=0x0F(11..4) | COLD=0x40(21..12)</td><td>送信を有効化。PSPで短いフレームを60Bまでpadding</td></tr>
+          <tr><td>9</td><td>TIPG 0x0410</td><td><code>0x0060_200A</code></td><td>82540EMの推奨フレーム間隔（IPGT=10, IPGR1=8, IPGR2=6）</td></tr>
+        </tbody>
+      </table></div>
+    </section>
+
+    <section class="pr-section" aria-labelledby="ring">
+      <div class="eyebrow">TRY IT · TX RING</div>
+      <h2 id="ring">head と tail の追いかけっこ</h2>
+      <p class="sub"><span style="color:var(--cpu-own);font-weight:700">TDT</span>はCPUが書く（「ここまで渡した」）。<span style="color:var(--nic-own);font-weight:700">TDH</span>はNICが進める（「ここまで処理した」）。head ≦ i ＜ tail の範囲がNICの持ち物。</p>
+      <div class="tool">
+        <div class="row">
+          <button class="btn" type="button" data-act="write">① CPU: descを書く</button>
+          <button class="btn" type="button" data-act="tail">② CPU: TDTを進める</button>
+          <button class="btn" type="button" data-act="send">③ NIC: DMAで読んで送信</button>
+          <button class="btn" type="button" data-act="clean">④ CPU: DDを見て回収</button>
+          <button class="btn" type="button" data-act="reset">リセット</button>
+        </div>
+        <div style="overflow-x:auto"><svg id="tx-ring" style="width:100%;min-width:720px" role="img" aria-label="TXディスクリプタリング"></svg></div>
+        <div id="tx-log" class="terminal" style="min-height:90px" aria-live="polite"></div>
+        <p class="note">色: <span style="color:var(--cpu-own)">青=CPUが書き中</span> / <span style="color:var(--nic-own)">橙=NICの持ち物</span> / <span style="color:var(--green)">緑=送信済み(DD=1)・回収待ち</span> / 灰=空き。</p>
+      </div>
+    </section>
+
+    <section class="pr-section" aria-labelledby="desc">
+      <div class="eyebrow">LEGACY TX DESCRIPTOR (16 BYTES)</div>
+      <h2 id="desc">descriptorの中身</h2>
+      <div class="table-wrap"><table class="regtable">
+        <thead><tr><th>byte</th><th>field</th><th>誰が書く</th><th>説明</th></tr></thead>
+        <tbody>
+          <tr><td>0..7</td><td>buffer address</td><td>CPU</td><td>フレームが入ったバッファの<strong>物理</strong>アドレス</td></tr>
+          <tr><td>8..9</td><td>length</td><td>CPU</td><td>送るバイト数（FCSを除く）</td></tr>
+          <tr><td>10</td><td>CSO</td><td>CPU</td><td>checksum offload位置（使わない: 0）</td></tr>
+          <tr><td>11</td><td>CMD</td><td>CPU</td><td>下で解読</td></tr>
+          <tr><td>12</td><td>STA</td><td><strong>NIC</strong></td><td>bit0 DD = 完了。CPUは書く前に0にする</td></tr>
+          <tr><td>13</td><td>CSS</td><td>CPU</td><td>0</td></tr>
+          <tr><td>14..15</td><td>special</td><td>CPU</td><td>VLAN用（0）</td></tr>
+        </tbody>
+      </table></div>
+      <div class="tool" style="margin-top:14px">
+        <div class="row"><label>CMD <input type="text" id="c-in" value="0x0b" style="min-width:90px"></label><span class="note" style="margin:0;border:0">おすすめ: EOP | IFCS | RS = 0x0b</span></div>
+        <div id="c-bits" class="bitrow" aria-hidden="true"></div>
+        <div id="c-out" class="out" aria-live="polite"></div>
+      </div>
+    </section>
+
+    <section class="pr-section" aria-labelledby="frame">
+      <div class="eyebrow">TRY IT · ETHERNET FRAME</div>
+      <h2 id="frame">送るbyte列を組み立てる</h2>
+      <p class="sub">プロトコルスタックはまだ無いので、Ethernetヘッダを手で書く。EtherType <code>0x88B5</code> はローカル実験用。宛先broadcastならQEMUのslirpも受け取り、pcapに残る。</p>
+      <div class="tool">
+        <div class="row">
+          <label>dst <input type="text" id="f-dst" value="ff:ff:ff:ff:ff:ff" style="min-width:180px"></label>
+          <label>src <input type="text" id="f-src" value="52:54:00:12:34:56" style="min-width:180px"></label>
+          <label>EtherType <input type="text" id="f-type" value="0x88b5" style="min-width:90px"></label>
+          <label>payload <input type="text" id="f-pay" value="papi_os hello" style="min-width:200px"></label>
+        </div>
+        <pre id="f-dump" class="code" aria-live="polite"></pre>
+        <div id="f-out" class="out"></div>
+      </div>
+    </section>
+
+    <section class="pr-section" aria-labelledby="qemu">
+      <div class="eyebrow">OBSERVE · PCAP</div>
+      <h2 id="qemu">QEMUにパケットを記録させる</h2>
+      <div class="grid-2">
+        <div class="card"><h3>いま（Cargo.toml）</h3>
+<pre class="code">"-nic", "user,model=e1000",</pre>
+          <p><code>-nic</code> はNICとbackendを一度に作る省略形。filter-dumpは<strong>netdevのid</strong>を指すので、分けて書く必要がある。</p></div>
+        <div class="card"><h3>このPRで</h3>
+<pre class="code">"-netdev", "user,id=n0",
+"-device", "e1000,netdev=n0",
+"-object", "filter-dump,id=f0,netdev=n0,file=papi.pcap",</pre>
+          <p>PCIのvendor/device IDは変わらない。pcapは <code>.gitignore</code> へ。</p></div>
+      </div>
+    </section>
+
+    <section class="pr-section" aria-labelledby="hints">
+      <div class="eyebrow">YOUR TURN · HINTS</div>
+      <h2 id="hints">実装のヒント</h2>
+      <ul class="files card">
+        <li><code>src/arch/x86_64/pci.rs</code><span>config spaceへの<strong>書き込み</strong>（Command registerのbus master） <span class="badge edit">変更</span></span></li>
+        <li><code>src/drivers/e1000.rs</code><span><code>reset()</code>・<code>init_tx()</code>・<code>transmit(&[u8])</code> <span class="badge edit">変更</span></span></li>
+        <li><code>src/drivers/e1000/tx.rs</code><span>descriptorの <code>#[repr(C)]</code> 構造体とリング <span class="badge new">新規候補</span></span></li>
+        <li><code>Cargo.toml</code><span>QEMUの引数（netdev分離・filter-dump） <span class="badge edit">変更</span></span></li>
+      </ul>
+      <details class="hint"><summary>descriptorをRustでどう表す？ <span class="lv">ヒント1</span></summary><div>
+        <p><code>#[repr(C)]</code> で16バイトの構造体にし、<code>size_of</code>が16になることをconst assertで確かめる。<code>#[repr(packed)]</code> は不要（全フィールドが自然に並ぶ）で、参照を作れなくなるので避ける。リング全体はPR-02の領域を <code>*mut TxDesc</code> として見る。</p>
+      </div></details>
+      <details class="hint"><summary>tailを書く直前に必要なもの <span class="lv">ヒント2</span></summary><div>
+        <p>descriptorとバッファへの書き込みが<strong>全部終わってから</strong>TDTに書く。x86ではWBメモリへのストアとUC(MMIO)へのストアの順序はハードウェアが守るので、必要なのはコンパイラの並べ替え防止：descriptorをvolatileで書くか、<code>compiler_fence(Ordering::Release)</code>。</p>
+      </div></details>
+      <details class="hint"><summary>送信完了の待ち方 <span class="lv">ヒント3</span></summary><div>
+        <p>CMDにRSを立てたdescriptorだけ、NICがSTA.DDを書き戻す。<code>read_volatile</code> でDDを有限回ポーリングし、上限を超えたらエラーにする（無限ループにしない）。DDを見る前にTDHを読んでもよいが、descriptor側で判断するのが標準的。</p>
+      </div></details>
+      <details class="hint"><summary>送信の流れ（疑似コード） <span class="lv">ヒント4</span></summary><div>
+<pre class="code">// Hand exactly one frame to the NIC.
+//
+// Ownership rule of the ring: slots in [TDH, TDT) belong to the NIC.
+// The slot at `tail` is free for us only if the NIC already reported it
+// done (DD=1) or it has never been used. Writing into a slot the NIC is
+// still reading would corrupt a frame that is on its way out.
+let i = self.tail;
+copy frame bytes into tx_buffers[i]           // CPU-owned DMA memory
+tx_ring[i].addr   = tx_buffers[i].phys()      // physical: the NIC has no MMU
+tx_ring[i].length = frame.len()
+tx_ring[i].cmd    = EOP | IFCS | RS           // one-descriptor frame, NIC adds FCS,
+                                              // and reports status back (DD)
+tx_ring[i].status = 0                         // clear the previous DD
+compiler_fence(Release)                       // all of the above before ...
+self.tail = (i + 1) % N
+write_reg(TDT, self.tail)                     // ... this MMIO store hands it over
+poll tx_ring[i].status & DD with a bounded loop</pre>
+      </div></details>
+      <div class="grid-2" style="margin-top:16px">
+        <div class="card"><h3>説明してみる</h3><ul>
+          <li>descriptorを置いただけでNICは送信を開始する？</li>
+          <li>TDT == TDH は「空」？「満杯」？満杯はどう区別する？</li>
+          <li>フレーム長60バイトとFCSの4バイトの関係は？</li>
+        </ul></div>
+        <div class="card"><h3>このPRでやらないこと</h3><ul>
+          <li>受信（PR-04）・割り込み（PR-05）</li>
+          <li>複数descriptorにまたがるフレーム・checksum offload</li>
+          <li>ARPなどのプロトコル（PR-07）</li>
+        </ul></div>
+      </div>
+    </section>
+
+    <nav class="pr-pager" aria-label="PR間の移動">
+      <a href="pr-02-dma-memory.html"><small>前のPR</small>← PR-02 DMA用メモリを用意する</a>
+      <a class="next" href="pr-04-rx.html"><small>次のPR</small>PR-04 フレームを受信する →</a>
+    </nav>
+  </main>
+  <footer><a class="brand" href="./">papi_os<span class="brand-sub"> / a work in understanding</span></a><span>QEMUの値は例。自分のログで置き換えて確かめる。</span></footer>
+
+  <script>
+  document.addEventListener('DOMContentLoaded', () => {
+    const $ = id => document.getElementById(id);
+    const { parseHex, bitRow, bits } = window.PR;
+
+    /* ---------- TX ring simulator ----------
+     * tdh: NIC's next slot to transmit; tdt: first slot NOT handed to NIC;
+     * clean: next slot the driver reclaims. One slot always stays unused so
+     * that "tail+1 == clean" means full and "head == tail" means idle. */
+    const N = 8;
+    let s;
+    const log = msg => { const el = $('tx-log'); el.textContent = (msg + '\n' + el.textContent).split('\n').slice(0, 6).join('\n'); };
+    function reset() {
+      s = { tdh: 0, tdt: 0, clean: 0, written: false, seq: 0, slots: Array.from({ length: N }, () => ({ owner: 'empty', text: 'free' })) };
+      $('tx-log').textContent = ''; log('TDH=0 TDT=0 : NICに渡したものは無い'); draw();
+    }
+    function draw() {
+      window.PR.ring($('tx-ring'), { slots: s.slots, pointers: [
+        { at: s.tdh, label: 'TDH', side: 'top', cls: 'nic' },
+        { at: s.tdt, label: 'TDT', side: 'bottom', cls: 'cpu' },
+        { at: s.clean, label: 'clean', side: 'top', cls: '' },
+      ] });
+    }
+    const act = {
+      write() {
+        if (s.written) return log('× もう書いてある。② でTDTを進める');
+        if ((s.tdt + 1) % N === s.clean) return log('× 満杯：回収(④)しないと書けない');
+        s.seq++; s.slots[s.tdt] = { owner: 'cpu', text: `frame ${s.seq}`, sub: 'DD=0' }; s.written = true;
+        log(`CPU: desc[${s.tdt}] に addr/len/cmd を書いた（まだNICは知らない）`);
+      },
+      tail() {
+        if (!s.written) return log('× 先に ① descriptorを書く');
+        s.slots[s.tdt].owner = 'nic'; s.slots[s.tdt].sub = 'queued';
+        s.tdt = (s.tdt + 1) % N; s.written = false;
+        log(`CPU: fence → write_reg(TDT, ${s.tdt})  ここで所有権がNICへ`);
+      },
+      send() {
+        if (s.tdh === s.tdt) return log('NIC: TDH == TDT なので送るものが無い');
+        const slot = s.slots[s.tdh]; slot.owner = 'done'; slot.sub = 'DD=1';
+        log(`NIC: desc[${s.tdh}] をDMAで読み、bufferを読み、送信 → STA.DD=1, TDH=${(s.tdh + 1) % N}`);
+        s.tdh = (s.tdh + 1) % N;
+      },
+      clean() {
+        const slot = s.slots[s.clean];
+        if (slot.owner !== 'done') return log(`CPU: desc[${s.clean}] はまだ DD=0 → 回収できない`);
+        s.slots[s.clean] = { owner: 'empty', text: 'free' };
+        log(`CPU: desc[${s.clean}] の DD=1 を確認、bufferを再利用可能に`);
+        s.clean = (s.clean + 1) % N;
+      },
+      reset,
+    };
+    document.querySelectorAll('[data-act]').forEach(b => b.addEventListener('click', () => { act[b.dataset.act](); draw(); }));
+    reset();
+
+    /* ---------- CMD byte ---------- */
+    function cmd() {
+      const v = parseHex($('c-in').value);
+      if (v === null || v > 0xffn) { $('c-out').innerHTML = '<p class="err">1バイトの16進数</p>'; return; }
+      bitRow($('c-bits'), v, [
+        { hi: 7, lo: 7, name: 'IDE' }, { hi: 6, lo: 6, name: 'VLE' }, { hi: 5, lo: 5, name: 'DEXT' }, { hi: 4, lo: 4, name: 'RPS' },
+        { hi: 3, lo: 3, name: 'RS', cls: 'f-mmio' }, { hi: 2, lo: 2, name: 'IC' }, { hi: 1, lo: 1, name: 'IFCS', cls: 'f-mmio' }, { hi: 0, lo: 0, name: 'EOP', cls: 'f-mmio' },
+      ]);
+      const notes = [];
+      notes.push(bits(v, 0, 0) ? 'EOP: このdescriptorでフレームが終わる' : '<span class="err">EOPなし: 次のdescriptorと連結される（1枚送信では必須）</span>');
+      notes.push(bits(v, 1, 1) ? 'IFCS: NICがFCS(CRC32)を付ける' : '<span class="err">IFCSなし: FCSを自分で付けないと受信側で捨てられる</span>');
+      notes.push(bits(v, 3, 3) ? 'RS: 完了時にDDを書き戻す' : '<span class="err">RSなし: DDが立たず完了を確認できない</span>');
+      if (bits(v, 5, 5)) notes.push('<span class="err">DEXT: 拡張形式のdescriptorとして解釈される（legacyでは0）</span>');
+      $('c-out').innerHTML = '<ul>' + notes.map(n => `<li>${n}</li>`).join('') + '</ul>';
+    }
+    $('c-in').addEventListener('input', cmd); cmd();
+
+    /* ---------- frame builder ---------- */
+    const macBytes = t => { const p = t.trim().split(/[:-]/); return p.length === 6 && p.every(x => /^[0-9a-f]{2}$/i.test(x)) ? p.map(x => parseInt(x, 16)) : null; };
+    function frame() {
+      const dst = macBytes($('f-dst').value), src = macBytes($('f-src').value), type = parseHex($('f-type').value);
+      if (!dst || !src || type === null || type > 0xffffn) { $('f-dump').textContent = 'MACは aa:bb:cc:dd:ee:ff、EtherTypeは16bit'; return; }
+      const payload = [...new TextEncoder().encode($('f-pay').value)];
+      const t = Number(type);
+      const bytes = [...dst, ...src, t >> 8, t & 0xff, ...payload];
+      const raw = bytes.length;
+      while (bytes.length < 60) bytes.push(0);
+      // Render 16 bytes per line; color the header fields with spans.
+      const cls = i => i < 6 ? 'virt' : i < 12 ? 'phys' : i < 14 ? 'mmio' : i < raw ? '' : 'pad';
+      let html = '';
+      for (let i = 0; i < bytes.length; i += 16) {
+        html += i.toString(16).padStart(4, '0') + '  ';
+        html += bytes.slice(i, i + 16).map((b, k) => { const c = cls(i + k); const h = b.toString(16).padStart(2, '0'); return c === 'pad' ? `<span style="opacity:.4">${h}</span>` : c ? `<span class="${c}" style="color:currentColor;font-weight:700">${h}</span>` : h; }).join(' ');
+        html += '\n';
+      }
+      $('f-dump').innerHTML = html;
+      $('f-out').innerHTML = `<dl><dt>凡例</dt><dd><span class="virt" style="font-weight:700">dst</span> <span class="phys" style="font-weight:700">src</span> <span class="mmio" style="font-weight:700">EtherType</span> payload <span style="opacity:.5">padding</span></dd>
+        <dt>length に書く値</dt><dd>${raw} B${raw < 60 ? `（TCTL.PSPなら60までNICがpadding。手で詰めるなら60）` : ''}</dd>
+        <dt>線上の長さ</dt><dd>${Math.max(raw, 60) + 4} B（＋FCS 4B。IFCSでNICが付ける）</dd>
+        <dt>byte order</dt><dd>EtherTypeは上位バイトが先（network byte order）</dd></dl>`;
+    }
+    ['f-dst', 'f-src', 'f-type', 'f-pay'].forEach(id => $(id).addEventListener('input', frame)); frame();
+  });
+  </script>
+</body>
+</html>

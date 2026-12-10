@@ -24,6 +24,10 @@ assets = (
     "roadmap-data.js",
     "roadmap-theme.js",
     "favicon.svg",
+    "pr.css",
+    "pr.js",
+    "glossary-data.js",
+    "glossary.js",
 )
 names = {}
 for name in assets:

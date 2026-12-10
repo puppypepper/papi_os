@@ -9,14 +9,17 @@
   <title>papi_os / Learning Roadmap</title>
   <script src="roadmap-theme.js"></script>
   <link rel="stylesheet" href="roadmap.css">
+  <link rel="stylesheet" href="pr.css">
   <script src="roadmap-data.js" defer></script>
   <script src="roadmap.js" defer></script>
+  <script src="glossary-data.js" defer></script>
+  <script src="glossary.js" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#detail">課題の詳細へ</a>
   <header class="topbar">
     <a class="brand" href="./" aria-label="papi_os ロードマップ ホーム"><span class="brand-mark" aria-hidden="true">p_</span>papi_os<span class="brand-sub"> / learning lab</span></a>
-    <nav aria-label="関連ページ"><a href="boot-and-bus.html">Boot Datasheet</a><a href="https://github.com/puppypepper/papi_os">GitHub</a><label class="theme-control"><span class="sr-only">表示テーマ</span><select id="theme-select"><option value="system">OSに合わせる</option><option value="light">ライト</option><option value="dark">ダーク</option></select></label></nav>
+    <nav aria-label="関連ページ"><a href="pr-roadmap.html">PRロードマップ</a><a href="#glossary">用語集</a><a href="boot-and-bus.html">Boot Datasheet</a><a href="https://github.com/puppypepper/papi_os">GitHub</a><label class="theme-control"><span class="sr-only">表示テーマ</span><select id="theme-select"><option value="system">OSに合わせる</option><option value="light">ライト</option><option value="dark">ダーク</option></select></label></nav>
   </header>
   <main>
     <section class="intro" aria-labelledby="page-title">
@@ -24,7 +27,7 @@
         <div class="eyebrow"><span class="tiny-square" aria-hidden="true"></span> BUILD IT. RUN IT. UNDERSTAND IT.</div>
         <h1 id="page-title">一枚のパケットから、<br><span>見えるOS</span>まで。</h1>
         <p class="lede">手で書く楽しさを残して、知らないことは一つずつ。<br class="desktop-break">自作ネットワークスタック、Rustアプリ、HTTP通信へ進む学習地図。</p>
-        <div class="intro-actions"><button id="continue" class="primary">次の小課題をひらく</button><a class="quiet-link" href="#approach">この地図の使い方</a></div>
+        <div class="intro-actions"><button id="continue" class="primary">次の小課題をひらく</button><a class="quiet-link" href="#approach">この地図の使い方</a><a class="quiet-link" href="pr-roadmap.html">PRロードマップ</a><a class="quiet-link" href="#glossary">用語集</a></div>
       </div>
       <aside class="destination" aria-label="目指す実行の流れ">
         <div class="destination-top"><span class="eyebrow">THE DESTINATION</span><span class="tag">目標 / 未実装</span></div>
@@ -51,6 +54,13 @@
         </div>
         <article class="detail" id="detail" tabindex="-1" aria-labelledby="detail-title"></article>
       </div>
+    </section>
+
+    <section class="glossary" id="glossary" aria-labelledby="glossary-heading">
+      <div class="glossary-head"><div><div class="eyebrow">GLOSSARY · 用語集</div><h2 id="glossary-heading">NICからHTTPまでの言葉、日本語と英語で。</h2><p>x86・ページング・PCI/DMA・NICドライバ・割り込み・Ethernet〜HTTP・async Rust・検証ツール。各語に、最初に必要になるPRを付けています。</p></div><span class="glossary-count" aria-live="polite"></span></div>
+      <div class="glossary-tools"><label class="sr-only" for="glossary-search">用語を検索</label><input id="glossary-search" type="search" placeholder="検索: CR3, descriptor, 輻輳, checksum …" autocomplete="off"><div class="filters" role="group" aria-label="分野で絞り込む"></div></div>
+      <div class="glossary-list"></div>
+      <noscript><p class="noscript">用語集の表示にはJavaScriptが必要です。</p></noscript>
     </section>
 
     <section class="approach" id="approach" aria-labelledby="approach-heading">

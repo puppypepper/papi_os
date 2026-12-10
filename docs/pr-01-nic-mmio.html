@@ -1,0 +1,543 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="PR-01: e1000のBAR0から物理アドレスを取り出し、ページテーブルをたどってキャッシュしないMMIO窓を作り、MACアドレスを読む。">
+  <meta name="theme-color" content="#f4f6fa">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <title>PR-01 NICのレジスタを読む / papi_os</title>
+  <script src="roadmap-theme.js"></script>
+  <link rel="stylesheet" href="roadmap.css">
+  <link rel="stylesheet" href="pr.css">
+  <script src="pr.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#content">本文へ</a>
+  <header class="topbar">
+    <a class="brand" href="./"><span class="brand-mark" aria-hidden="true">p_</span>papi_os<span class="brand-sub"> / learning lab</span></a>
+    <nav aria-label="関連ページ"><a href="./">学習ロードマップ</a><a href="pr-roadmap.html">PRロードマップ</a><a href="./#glossary">用語集</a><a href="boot-and-bus.html">Boot Datasheet</a><a href="https://github.com/puppypepper/papi_os">GitHub</a><label class="theme-control"><span class="sr-only">表示テーマ</span><select id="theme-select"><option value="system">OSに合わせる</option><option value="light">ライト</option><option value="dark">ダーク</option></select></label></nav>
+  </header>
+
+  <main id="content" class="pr-main">
+    <section class="pr-hero">
+      <div>
+        <div class="eyebrow"><span class="tiny-square" aria-hidden="true"></span> <span class="pr-code">PR-01</span> · PHASE A / NIC DRIVER · いま作業中</div>
+        <h1>NICのレジスタを、<br><span>正しい窓</span>から読む。</h1>
+        <p class="lede">PCIで見つけたe1000のBAR0は「物理アドレス」。CPUが命令で触れるのは「仮想アドレス」。その間にあるページテーブル（CR3 → L4 → L3 → L2 → L1）をたどり、キャッシュしない属性でMMIOを仮想空間へ写して、MACアドレスを読み出すまでが1つのPR。</p>
+        <div class="chips"><span class="chip">学習ロードマップ: F02 / N01前半</span><span class="chip now">branch: feature/nic</span><span class="chip">前提: なし</span><span class="chip">次: PR-02 DMAメモリ</span></div>
+      </div>
+      <aside class="done-card" aria-labelledby="done-heading">
+        <h2 id="done-heading">マージした時点で、できること</h2>
+        <ul>
+          <li>BAR0を解読してMMIOの物理アドレスを得る（I/O BAR・64-bit BARは明示的に拒否）</li>
+          <li>ダイレクトマップに別名があるか・その属性を調べる</li>
+          <li>PCD/PWTを立てた新しい窓を作り、<code>STATUS</code>と<code>RAL0/RAH0</code>をvolatileで読む</li>
+        </ul>
+        <div class="terminal"><span class="dim">$ cargo run   # 期待するログの形（値は例）</span>
+[PCI] 00:03.0 vendor=0x8086 device=0x100e class=0x02
+NIC BAR0: 0xfebc0000, memory=true
+NIC MMIO phys: 0x00000000febc0000
+NIC MMIO virt: 0x0000500000000000 (UC)
+NIC STATUS: 0x80080783 link=up speed=1000
+NIC MAC: 52:54:00:12:34:56</div>
+      </aside>
+    </section>
+
+    <!-- ================= Stepper: the whole journey ================= -->
+    <section class="pr-section" aria-labelledby="journey">
+      <div class="eyebrow">THE JOURNEY OF ONE ADDRESS</div>
+      <h2 id="journey">9ステップで、「NICの物理アドレス」が「CPUが読める仮想アドレス」になるまで</h2>
+      <p class="sub">左が仮想アドレス空間（CPUの命令が使う番地）、右が物理アドレス空間（メモリバスに出る番地）。真ん中がその変換を担うCPUとページテーブル。</p>
+
+      <div class="stepper" data-stepper>
+        <ol class="step-list" aria-label="ステップ">
+          <li data-title="PCI configurationでNICを探す" data-detail="CPUはI/Oポート <code>0xCF8</code>（CONFIG_ADDRESS）に「bus/device/function/offset」を書き、<code>0xCFC</code>（CONFIG_DATA）から32bitを読む。<code>scan_pci_bus()</code>はこれを全BDFで繰り返し、class <code>0x02</code>（Network controller）を探す。ここはまだページテーブルと無関係：I/Oポートは<strong>別のアドレス空間</strong>。">PCIでNICを探す</li>
+          <li data-title="BAR0を読む" data-detail="configuration spaceのoffset <code>0x10</code>がBAR0。bit0=0ならメモリBAR、bit2..1が<code>00</code>なら32bit、<code>10</code>なら64bit（上位はBAR1）。下位4bitは属性なので <code>& 0xFFFF_FFF0</code> で落とすと物理アドレス。<code>memory_bar_address_type()</code> がここ。">BAR0を解読する</li>
+          <li data-title="RAMとMMIOは同じ物理アドレス空間に並ぶ" data-detail="物理アドレス空間にはRAMだけでなく、デバイスのレジスタ（MMIO）も「番地」として置かれる。e1000の128 KiBのレジスタ群が<code>0xfebc_0000</code>から並ぶ（値はQEMUの例）。ここへのloadはRAMではなくNICに届く。だから<strong>読むだけで状態が変わるレジスタ</strong>（ICRなど）もある。">物理アドレス空間を見る</li>
+          <li data-title="CR3：ページテーブルの入口" data-detail="CPUは物理アドレスを直接は使わない。ロングモードでは全てのload/storeが仮想アドレス。変換表の根（L4テーブル）の<strong>物理</strong>アドレスはCR3に入っている。<code>Cr3::read()</code>で得たフレームに<code>physical_memory_offset</code>を足して、カーネルから読めるようにしているのが <code>active_level4_table()</code>。">CR3を読む</li>
+          <li data-title="L4 → L3 → L2 → L1 のページウォーク" data-detail="仮想アドレスの bit47..39 がL4の添字、38..30がL3、29..21がL2、20..12がL1、11..0がページ内オフセット。各テーブルは512個×8バイト=4 KiBで、エントリが次のテーブルの物理アドレスを指す。TLBミス時にCPU（MMU）がハードウェアでこれを行い、<code>translate_addr()</code>はそれをソフトウェアで<strong>読むだけ</strong>で再現する。2 MiBページならL2で、1 GiBページならL3で止まる。">L4→L1をたどる</li>
+          <li data-title="ダイレクトマップ：物理メモリ全体への窓" data-detail="bootloaderの<code>map_physical_memory</code>機能で、<code>仮想 = 物理 + physical_memory_offset</code> という対応があらかじめ作られている。問題は、この窓がNICのMMIO番地まで届いているか。届いていれば、<code>offset + BAR0</code> が<strong>既に存在する別名（alias）</strong>になる。いまの<code>virt_to_phys(nic_direct_map_virt)</code>はこれを確かめている。">ダイレクトマップの別名</li>
+          <li data-title="PTEのフラグで「どう写されているか」を見る" data-detail="<code>look_up_mapping()</code>は最後のエントリのflagsを返す。注目はPWT(bit3)・PCD(bit4)・PAT(bit7、hugeならbit12)。この3bitでPAT表の添字が決まり、メモリ型（WB/WT/UC-/UC）が決まる。ダイレクトマップは通常のRAM用なのでWB（キャッシュする）の可能性が高い。<strong>MMIOをWBで読むと、古い値を読んだり書き込みが遅れたりし得る</strong>。">PTEフラグを確かめる</li>
+          <li data-title="キャッシュしない新しい窓を作る" data-detail="MMIO用に未使用の仮想アドレスを選び、<code>map_physical_page(virt, BAR0, PRESENT|WRITABLE|NO_CACHE|WRITE_THROUGH|NO_EXECUTE)</code>で128 KiB分（4 KiB×32ページ）つなぐ。物理フレームは<strong>割り当てない</strong>（既にNICが持っている番地だから）。frame allocatorは途中のテーブル作成にだけ使われる。">UCの窓を作る</li>
+          <li data-title="volatileでレジスタを読む" data-detail="<code>STATUS</code>（offset <code>0x0008</code>）でlinkと速度、<code>RAL0/RAH0</code>（<code>0x5400/0x5404</code>）でMACアドレス。コンパイラに読み書きを省略・統合させないため <code>read_volatile</code> を使う。volatileは「命令を消さない」約束で、DMAの同期（PR-02以降）までは保証しない。">STATUS・MACを読む</li>
+        </ol>
+        <div class="stage">
+          <div class="stage-svg">
+            <svg viewBox="0 0 960 560" role="img" aria-labelledby="svg1-title">
+              <title id="svg1-title">仮想アドレス空間、CPUとページテーブル、物理アドレス空間の関係図</title>
+              <defs>
+                <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="context-stroke"/></marker>
+              </defs>
+
+              <!-- ===== Virtual address space (left) ===== -->
+              <g data-on="*">
+                <text x="30" y="32" class="svg-title">仮想アドレス空間</text>
+                <text x="30" y="46" class="svg-small">CPUの命令が使う番地（lower half のみ図示）</text>
+                <rect x="30" y="56" width="190" height="474" class="svg-box" rx="4"/>
+              </g>
+              <g data-on="4 5">
+                <rect x="36" y="62" width="178" height="40" rx="3" class="svg-box"/>
+                <text x="44" y="80" class="svg-label">kernel code / stack</text>
+                <text x="44" y="95" class="svg-small">bootloaderが用意</text>
+              </g>
+              <g data-on="5">
+                <rect x="36" y="112" width="178" height="40" rx="3" class="svg-box"/>
+                <text x="44" y="130" class="svg-label">heap</text>
+                <text x="44" y="145" class="svg-small">0x4444_4444_0000〜</text>
+              </g>
+              <g class="mmio" data-on="8 9">
+                <rect x="36" y="178" width="178" height="44" rx="3" class="tint-cur"/>
+                <text x="44" y="197" class="svg-label">NIC MMIO 窓（新規）</text>
+                <text x="44" y="213" class="svg-small">例 0x5000_0000_0000, UC</text>
+              </g>
+              <g class="phys" data-on="6 7">
+                <rect x="36" y="250" width="178" height="272" rx="3" class="tint-cur"/>
+                <text x="44" y="270" class="svg-label">direct map</text>
+                <text x="44" y="285" class="svg-small">virt = phys + offset</text>
+                <text x="44" y="300" class="svg-small">offset = physical_memory_offset</text>
+              </g>
+              <g class="mmio" data-on="6 7">
+                <rect x="44" y="452" width="162" height="26" rx="3" class="tint-cur" stroke-dasharray="4 3"/>
+                <text x="52" y="469" class="svg-label" style="font-size:11px">offset + BAR0 = 別名?</text>
+              </g>
+
+              <!-- ===== CPU (middle top) ===== -->
+              <g data-on="*">
+                <rect x="268" y="56" width="376" height="170" rx="8" class="svg-box"/>
+                <text x="282" y="76" class="svg-title">CPU</text>
+              </g>
+              <g class="ptab" data-on="4 5">
+                <rect x="284" y="88" width="130" height="44" rx="4" class="tint-cur"/>
+                <text x="294" y="106" class="svg-label">CR3</text>
+                <text x="294" y="122" class="svg-small">= L4表の物理アドレス</text>
+              </g>
+              <g class="virt" data-on="5 9">
+                <rect x="430" y="88" width="196" height="44" rx="4" class="tint-cur"/>
+                <text x="440" y="106" class="svg-label">MMU / TLB</text>
+                <text x="440" y="122" class="svg-small">virt → phys を毎回変換</text>
+              </g>
+              <g data-on="7" data-hide-off>
+                <rect x="284" y="144" width="342" height="70" rx="4" class="svg-box" style="stroke:var(--orange)"/>
+                <text x="294" y="162" class="svg-label">look_up_mapping(virt) → MappingInfo</text>
+                <text x="294" y="180" class="svg-small">flags: PRESENT | WRITABLE | HUGE_PAGE? …</text>
+                <text x="294" y="196" class="svg-small">PAT·PCD·PWT → PAT表の添字 → メモリ型</text>
+                <text x="294" y="209" class="svg-small">WB（RAM向け）か UC（MMIO向け）か？</text>
+              </g>
+              <g data-on="9" class="mmio" data-hide-off>
+                <text x="294" y="170" class="svg-label">read_volatile(base + 0x0008) → STATUS</text>
+                <text x="294" y="190" class="svg-label">read_volatile(base + 0x5400/0x5404) → MAC</text>
+              </g>
+
+              <!-- ===== Page table chain ===== -->
+              <g data-on="4 5" class="ptab">
+                <rect x="270" y="270" width="80" height="64" rx="4" class="tint-cur"/><text x="296" y="298" class="svg-label">L4</text><text x="280" y="318" class="svg-small">512 entries</text>
+                <rect x="364" y="270" width="80" height="64" rx="4" class="tint-cur"/><text x="390" y="298" class="svg-label">L3</text><text x="374" y="318" class="svg-small">512 entries</text>
+                <rect x="458" y="270" width="80" height="64" rx="4" class="tint-cur"/><text x="484" y="298" class="svg-label">L2</text><text x="468" y="318" class="svg-small">2MiBなら終点</text>
+                <rect x="552" y="270" width="80" height="64" rx="4" class="tint-cur"/><text x="578" y="298" class="svg-label">L1</text><text x="562" y="318" class="svg-small">→ 4KiB frame</text>
+              </g>
+              <g data-on="5" class="ptab">
+                <path class="arrow" d="M350 302 H362" marker-end="url(#ah)"/>
+                <path class="arrow" d="M444 302 H456" marker-end="url(#ah)"/>
+                <path class="arrow" d="M538 302 H550" marker-end="url(#ah)"/>
+              </g>
+              <g data-on="4 5" class="ptab">
+                <path class="arrow" d="M330 132 L310 268" marker-end="url(#ah)"/>
+              </g>
+              <!-- virtual address bit split -->
+              <g data-on="5">
+                <rect x="270" y="372" width="56" height="30" class="svg-box"/><text x="276" y="391" class="svg-small">63..48</text>
+                <rect x="326" y="372" width="62" height="30" class="svg-box" style="fill:color-mix(in srgb,var(--addr-table) 16%,var(--paper))"/><text x="334" y="391" class="svg-small">L4 47..39</text>
+                <rect x="388" y="372" width="62" height="30" class="svg-box" style="fill:color-mix(in srgb,var(--addr-table) 16%,var(--paper))"/><text x="396" y="391" class="svg-small">L3 38..30</text>
+                <rect x="450" y="372" width="62" height="30" class="svg-box" style="fill:color-mix(in srgb,var(--addr-table) 16%,var(--paper))"/><text x="458" y="391" class="svg-small">L2 29..21</text>
+                <rect x="512" y="372" width="62" height="30" class="svg-box" style="fill:color-mix(in srgb,var(--addr-table) 16%,var(--paper))"/><text x="520" y="391" class="svg-small">L1 20..12</text>
+                <rect x="574" y="372" width="58" height="30" class="svg-box"/><text x="580" y="391" class="svg-small">off 11..0</text>
+                <text x="270" y="420" class="svg-small">仮想アドレス（9bit×4 = 各表の添字、12bit = ページ内オフセット）</text>
+                <g class="ptab"><path class="arrow dashed" d="M357 372 L310 336"/><path class="arrow dashed" d="M419 372 L404 336"/><path class="arrow dashed" d="M481 372 L498 336"/><path class="arrow dashed" d="M543 372 L592 336"/></g>
+              </g>
+
+              <!-- ===== I/O port space (middle bottom) ===== -->
+              <g data-on="1 2">
+                <rect x="270" y="446" width="362" height="84" rx="6" class="svg-box" style="stroke-dasharray:5 3"/>
+                <text x="282" y="466" class="svg-title">I/Oポート空間 → PCI config space</text>
+                <text x="282" y="484" class="svg-small">out 0xCF8 ← 0x8000_0000|bus&lt;&lt;16|dev&lt;&lt;11|fn&lt;&lt;8|off</text>
+                <text x="282" y="500" class="svg-small">in  0xCFC → 00:03.0 vendor 0x8086 device 0x100e class 0x02</text>
+              </g>
+              <g data-on="2" class="mmio">
+                <text x="282" y="520" class="svg-label">BAR0 (off 0x10) = 0xfebc_0000</text>
+                <path class="arrow" d="M520 516 C640 516, 660 450, 718 446" marker-end="url(#ah)"/>
+              </g>
+              <g data-on="1"><path class="arrow" d="M268 190 H252 V488 H268" marker-end="url(#ah)" style="color:var(--muted)"/></g>
+
+              <!-- ===== Physical address space (right) ===== -->
+              <g data-on="*">
+                <text x="720" y="32" class="svg-title">物理アドレス空間</text>
+                <text x="720" y="46" class="svg-small">メモリバスに出る番地</text>
+                <rect x="720" y="56" width="210" height="474" class="svg-box" rx="4"/>
+              </g>
+              <g class="phys" data-on="3 4 5 6">
+                <rect x="726" y="62" width="198" height="190" rx="3" class="tint-cur"/>
+                <text x="734" y="82" class="svg-label">RAM</text>
+                <text x="734" y="97" class="svg-small">0x0 〜 (QEMU -m で決まる)</text>
+              </g>
+              <g class="ptab" data-on="4 5">
+                <rect x="740" y="150" width="170" height="28" rx="3" class="tint-cur"/>
+                <text x="748" y="168" class="svg-small" style="fill:currentColor">page table frames (L4..L1)</text>
+              </g>
+              <g data-on="3"><text x="734" y="300" class="svg-small">（RAMでもMMIOでもない番地も多い）</text></g>
+              <g class="mmio" data-on="2 3 6 8 9">
+                <rect x="726" y="420" width="198" height="54" rx="3" class="tint-cur"/>
+                <text x="734" y="440" class="svg-label">e1000 registers</text>
+                <text x="734" y="456" class="svg-small" style="fill:currentColor">0xfebc_0000 + 128 KiB (MMIO)</text>
+                <text x="734" y="468" class="svg-small">CTRL 0x0 · STATUS 0x8 · RAL 0x5400</text>
+              </g>
+              <g data-on="3"><rect x="726" y="484" width="198" height="40" rx="3" class="svg-box"/><text x="734" y="508" class="svg-small">BIOS / 他のMMIO</text></g>
+
+              <!-- arrows -->
+              <g class="ptab" data-on="4"><path class="arrow" d="M414 104 C560 20, 690 40, 738 160" marker-end="url(#ah)"/><text x="560" y="40" class="svg-small" style="fill:currentColor">CR3が指すのは物理アドレス</text></g>
+              <g class="ptab" data-on="5"><path class="arrow" d="M632 302 C680 302, 690 220, 738 200" marker-end="url(#ah)"/></g>
+              <g class="phys" data-on="6">
+                <path d="M214 250 L726 62 L726 252 L214 522 Z" fill="currentColor" fill-opacity=".06"/>
+                <path class="arrow" d="M214 280 C400 240, 560 120, 724 100" marker-end="url(#ah)"/>
+              </g>
+              <g class="mmio" data-on="6 7">
+                <path class="arrow dashed" d="M206 465 C420 470, 560 450, 724 446" marker-end="url(#ah)"/>
+                <text x="420" y="548" class="svg-small" style="fill:currentColor">届いていれば既存の別名（属性はおそらくRAM向け）</text>
+              </g>
+              <g class="mmio" data-on="8 9">
+                <path class="arrow" d="M214 200 C430 200, 560 240, 690 380 S 715 430, 724 432" marker-end="url(#ah)"/>
+                <text x="436" y="244" class="svg-small" style="fill:currentColor">PRESENT|WRITABLE|PCD|PWT|NX</text>
+              </g>
+              <g class="mmio" data-on="9"><path class="arrow" d="M626 112 C690 160, 700 300, 726 424" marker-end="url(#ah)"/></g>
+            </svg>
+          </div>
+          <div class="step-detail" aria-live="polite"></div>
+          <div class="step-controls"><button class="btn" type="button" data-prev>← 前へ</button><button class="btn primary-ish" type="button" data-next>次へ →</button></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= Page walk calculator ================= -->
+    <section class="pr-section" aria-labelledby="walk">
+      <div class="eyebrow">TRY IT · PAGE WALK</div>
+      <h2 id="walk">仮想アドレスを、4つの添字に分解する</h2>
+      <p class="sub">CPUがTLBミスのたびにやっていることを手で。<code>physical_memory_offset</code> と BAR0 は自分のログの値に置き換えられる。</p>
+      <div class="tool">
+        <div class="row">
+          <label>physical_memory_offset <input type="text" id="w-offset" value="0x0000_0180_0000_0000" spellcheck="false"></label>
+          <label>BAR0 phys <input type="text" id="w-bar" value="0xfebc_0000" spellcheck="false"></label>
+        </div>
+        <div class="row">
+          <label>仮想アドレス <input type="text" id="w-virt" value="" spellcheck="false" aria-describedby="w-out"></label>
+          <button class="btn" type="button" data-preset="alias">offset + BAR0（別名候補）</button>
+          <button class="btn" type="button" data-preset="heap">heap 0x4444_4444_0000</button>
+          <button class="btn" type="button" data-preset="mmio">新しい窓 0x5000_0000_0000</button>
+        </div>
+        <div id="w-bits" class="bitrow" aria-hidden="true"></div>
+        <div id="w-out" class="out" aria-live="polite"></div>
+      </div>
+      <p class="note">offsetの既定値は説明用の例。bootloader 0.9は起動ごとに同じ値を使うとは限らないので、<code>physical memory offset:</code> のログで置き換える。</p>
+    </section>
+
+    <!-- ================= BAR decoder ================= -->
+    <section class="pr-section" aria-labelledby="bar">
+      <div class="eyebrow">TRY IT · BAR DECODER</div>
+      <h2 id="bar">BAR0の32bitを分解する</h2>
+      <p class="sub">下位ビットは「属性」、残りが「アドレス」。生のu32をそのまま番地として使えない理由がここにある。</p>
+      <div class="tool">
+        <div class="row">
+          <label>BAR0 <input type="text" id="b-in" value="0xfebc0000" spellcheck="false"></label>
+          <button class="btn" type="button" data-bar="0xfebc0000">e1000 (32bit MMIO)</button>
+          <button class="btn" type="button" data-bar="0x0000c001">I/O BAR</button>
+          <button class="btn" type="button" data-bar="0xfe00000c">64bit prefetchable</button>
+        </div>
+        <div id="b-bits" class="bitrow" aria-hidden="true"></div>
+        <div id="b-out" class="out" aria-live="polite"></div>
+      </div>
+    </section>
+
+    <!-- ================= PTE decoder ================= -->
+    <section class="pr-section" aria-labelledby="pte">
+      <div class="eyebrow">TRY IT · PAGE TABLE ENTRY</div>
+      <h2 id="pte">PTEのフラグから、メモリ型を決める</h2>
+      <p class="sub"><code>look_up_mapping()</code> の flags を数値にして入れてみる。PAT/PCD/PWT の3bitがPAT MSRの添字になる（電源投入時の既定値で計算）。</p>
+      <div class="tool">
+        <div class="row">
+          <label>entry (u64) <input type="text" id="p-in" value="0x8000_0000_febc_001b" spellcheck="false"></label>
+          <label><input type="checkbox" id="p-huge"> L2/L3のhugeエントリ（PS=1）として読む</label>
+        </div>
+        <div class="row">
+          <button class="btn" type="button" data-pte="0x0000_0000_0012_3003" data-huge="0">通常のRAMページ</button>
+          <button class="btn" type="button" data-pte="0x8000_0000_febc_001b" data-huge="0">MMIO窓（目標）</button>
+          <button class="btn" type="button" data-pte="0x0000_0000_fea0_00e3" data-huge="1">2MiBのdirect map例</button>
+        </div>
+        <div id="p-bits" class="bitrow" aria-hidden="true"></div>
+        <div id="p-out" class="out" aria-live="polite"></div>
+      </div>
+      <div class="warn"><strong>別名と属性の衝突。</strong> 同じ物理番地をWBとUCの2通りで写すと、Intel SDMはメモリ型の不一致として避けるよう求めている。実際の結果はMTRRとの組み合わせ（MMIO穴がMTRRでUCならWB+UC→UC）で決まるが、それに頼らずPTEで明示するのがこのPRの方針。direct mapの別名がある場合は「触らない」と決めてコメントに残すのが最小。</div>
+    </section>
+
+    <!-- ================= Registers ================= -->
+    <section class="pr-section" aria-labelledby="regs">
+      <div class="eyebrow">E1000 REGISTER MAP (82540EM)</div>
+      <h2 id="regs">この先5つのPRで触るレジスタ</h2>
+      <p class="sub">offsetはBAR0からのバイト位置。全て32bit幅で、32bit単位でアクセスする。色付きの行がPR-01で読むもの。</p>
+      <div class="table-wrap"><table class="regtable">
+        <thead><tr><th>offset</th><th>名前</th><th>意味</th><th>使うPR</th></tr></thead>
+        <tbody>
+          <tr><td>0x0000</td><td>CTRL</td><td>デバイス制御。bit26 RST でリセット、bit6 SLU でlink up</td><td>PR-03</td></tr>
+          <tr class="this-pr"><td>0x0008</td><td>STATUS</td><td>bit0 FD（全二重）、bit1 LU（link up）、bit7..6 SPEED</td><td>PR-01</td></tr>
+          <tr><td>0x0014</td><td>EERD</td><td>EEPROMの読み出し（MACを別経路で取る場合）</td><td>（任意）</td></tr>
+          <tr><td>0x00C0</td><td>ICR</td><td>割り込み原因。<strong>読むとクリアされる</strong></td><td>PR-05</td></tr>
+          <tr><td>0x00D0 / 0x00D8</td><td>IMS / IMC</td><td>割り込みマスクのset / clear</td><td>PR-05</td></tr>
+          <tr><td>0x0100</td><td>RCTL</td><td>受信制御（EN, BAM, BSIZE, SECRC）</td><td>PR-04</td></tr>
+          <tr><td>0x0400 / 0x0410</td><td>TCTL / TIPG</td><td>送信制御・送信フレーム間隔</td><td>PR-03</td></tr>
+          <tr><td>0x2800..0x2818</td><td>RDBAL/RDBAH/RDLEN/RDH/RDT</td><td>受信リングの位置・長さ・head/tail</td><td>PR-04</td></tr>
+          <tr><td>0x3800..0x3818</td><td>TDBAL/TDBAH/TDLEN/TDH/TDT</td><td>送信リングの位置・長さ・head/tail</td><td>PR-03</td></tr>
+          <tr><td>0x5200..0x53FC</td><td>MTA[0..127]</td><td>マルチキャスト表（0で初期化）</td><td>PR-04</td></tr>
+          <tr class="this-pr"><td>0x5400 / 0x5404</td><td>RAL0 / RAH0</td><td>受信アドレス0 = 自分のMAC。RAH0 bit31 AV（有効）</td><td>PR-01</td></tr>
+        </tbody>
+      </table></div>
+
+      <div class="grid-2" style="margin-top:18px">
+        <div class="tool">
+          <h3>STATUSを読む</h3>
+          <div class="row"><label>STATUS <input type="text" id="s-in" value="0x80080783" spellcheck="false"></label></div>
+          <div id="s-bits" class="bitrow" aria-hidden="true"></div>
+          <div id="s-out" class="out" aria-live="polite"></div>
+          <p class="note">既定値は例。自分のログで置き換えて確かめる。</p>
+        </div>
+        <div class="tool">
+          <h3>RAL0 / RAH0 から MAC を組み立てる</h3>
+          <div class="row"><label>RAL0 <input type="text" id="m-ral" value="0x12005452" spellcheck="false" style="min-width:140px"></label><label>RAH0 <input type="text" id="m-rah" value="0x80005634" spellcheck="false" style="min-width:140px"></label></div>
+          <div id="m-out" class="out" aria-live="polite"></div>
+          <p class="note">レジスタはlittle-endian。RAL0の<strong>最下位バイト</strong>がMACの先頭バイト。</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= Hints ================= -->
+    <section class="pr-section" aria-labelledby="hints">
+      <div class="eyebrow">YOUR TURN · HINTS</div>
+      <h2 id="hints">実装のヒント（必要なところだけ開く）</h2>
+      <p class="sub">いまの <code>feature/nic</code> は「別名があるか・その属性は」を確かめるところまで来ている。残りは窓を作って読むだけ。</p>
+
+      <ul class="files card">
+        <li><code>src/arch/x86_64/pci.rs</code><span>BAR0解読は済み。64bit BARなら <code>read_bar1()</code>（offset <code>0x14</code>）で上位32bitを足す <span class="badge edit">任意</span></span></li>
+        <li><code>src/memory/page_mapper.rs</code><span><code>map_physical_page</code>・<code>look_up_mapping</code>は済み。複数ページ分を写すループをどこに置くか決める <span class="badge edit">変更</span></span></li>
+        <li><code>src/drivers/e1000.rs</code><span>MMIOの窓（base仮想アドレス）を持つ型、<code>read_reg(offset)</code>、<code>mac_address()</code> <span class="badge new">新規候補</span></span></li>
+        <li><code>src/main.rs</code><span>NIC探索 → 窓作成 → MAC表示の呼び出しだけに縮める <span class="badge edit">変更</span></span></li>
+      </ul>
+
+      <details class="hint"><summary>どの仮想アドレスに写す？ <span class="lv">ヒント1</span></summary><div>
+        <p>条件は3つ：(1) canonical（bit63..48がbit47の複製）、(2) 既存のmappingと重ならない（heap・direct map・kernel）、(3) 4 KiB境界。heapと同じように「この範囲はMMIO用」と定数で決めるのが最小。<code>map_to</code> は既にPRESENTなページに対して <code>PageAlreadyMapped</code> を返すので、それを捕まえてログに出すと重なりに気づける。</p>
+      </div></details>
+      <details class="hint"><summary>どのflagsを立てる？ <span class="lv">ヒント2</span></summary><div>
+        <p><code>PRESENT | WRITABLE</code>（レジスタに書くため）＋<code>NO_CACHE</code>（PCD）＋<code>WRITE_THROUGH</code>（PWT）で、既定のPAT表なら添字3 = UC。コードは実行しないので <code>NO_EXECUTE</code> も（EFERのNXEが有効か要確認。無効だとbit63は予約ビット扱いでpage faultになる）。上のPTEデコーダで確かめられる。</p>
+      </div></details>
+      <details class="hint"><summary>何ページ写す？ <span class="lv">ヒント3</span></summary><div>
+        <p>e1000のレジスタ領域は128 KiB = 4 KiB × 32ページ。サイズはBARに全1を書いて読み戻すと分かる（BAR sizing）が、このPRでは仕様書の値を定数にしてよい。PR-03以降で使うTDT（0x3818）・RAL0（0x5400）まで届くかを確認する。</p>
+      </div></details>
+      <details class="hint"><summary>レジスタ読み出しの形（疑似コード） <span class="lv">ヒント4</span></summary><div>
+<pre class="code">// MMIO register access for the e1000.
+//
+// `base` is the *virtual* address of our uncached window, not the raw
+// BAR0 value: the CPU can only issue loads through virtual addresses,
+// and the page we mapped carries PCD|PWT so each load really reaches
+// the device instead of being served from (or merged in) the cache.
+//
+// Every e1000 register is 32 bits wide and must be accessed as one
+// aligned 32-bit load/store. A wider or split access is undefined for
+// the device, so the offset must be a multiple of 4.
+//
+// `read_volatile` forbids the compiler from removing, duplicating or
+// merging this load. That matters because reading a register can have a
+// side effect on the device (e.g. ICR is cleared by the read), and two
+// reads of STATUS may legitimately return different values.
+// volatile does NOT order this load against DMA writes from the NIC;
+// that is a separate memory-ordering problem handled in PR-02/PR-03.
+fn read_reg(base: u64, offset: usize) -> u32 {
+    assert!(offset % 4 == 0);
+    // SAFETY: base..base+128KiB is mapped PRESENT|WRITABLE|PCD|PWT
+    // to the NIC's BAR0 region for the whole kernel lifetime.
+    unsafe { core::ptr::read_volatile((base as usize + offset) as *const u32) }
+}</pre>
+      </div></details>
+
+      <div class="grid-2" style="margin-top:16px">
+        <div class="card"><h3>説明してみる</h3><ul>
+          <li>CR3に入っているのは仮想アドレス？物理アドレス？なぜ？</li>
+          <li>同じページの <code>virt_to_phys</code> と <code>look_up_mapping</code> の違いは？</li>
+          <li>MMIOをWBで写すと、STATUSを2回読んだとき何が起こり得る？</li>
+          <li>NICの窓のためにframe allocatorが呼ばれることはある？それは何のため？</li>
+        </ul></div>
+        <div class="card"><h3>このPRでやらないこと</h3><ul>
+          <li>NICのリセット・送受信（PR-03以降）</li>
+          <li>DMAバッファ（PR-02）</li>
+          <li>direct mapの属性書き換え・hugeページ分割</li>
+          <li>BAR sizing・64bit BARの完全対応（拒否してログでよい）</li>
+        </ul></div>
+      </div>
+    </section>
+
+    <nav class="pr-pager" aria-label="PR間の移動">
+      <a href="pr-roadmap.html"><small>一覧</small>PRロードマップ</a>
+      <a class="next" href="pr-02-dma-memory.html"><small>次のPR</small>PR-02 DMA用メモリを用意する →</a>
+    </nav>
+  </main>
+  <footer><a class="brand" href="./">papi_os<span class="brand-sub"> / a work in understanding</span></a><span>QEMUの値は例。自分のログで置き換えて確かめる。</span></footer>
+
+  <script>
+  /*
+   * Page-specific calculators. All arithmetic uses BigInt (see pr.js) so a
+   * full 64-bit address or page-table entry keeps every bit.
+   */
+  document.addEventListener('DOMContentLoaded', () => {
+    const $ = id => document.getElementById(id);
+    const { parseHex, hex, bits, bitRow } = window.PR;
+    const out = (el, html) => { el.innerHTML = html; };
+    const dl = rows => '<dl>' + rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('') + '</dl>';
+
+    /* ---------- page walk ---------- */
+    function walk() {
+      const v = parseHex($('w-virt').value);
+      if (v === null) { out($('w-out'), '<p class="err">16進数で入力（例 0x4444_4444_0000）</p>'); $('w-bits').textContent = ''; return; }
+      bitRow($('w-bits'), v, [
+        { hi: 63, lo: 48, name: 'sign ext', cls: 'f-sign', show: 'hex' },
+        { hi: 47, lo: 39, name: 'L4 index', cls: 'f-tab', show: 'dec' },
+        { hi: 38, lo: 30, name: 'L3 index', cls: 'f-tab', show: 'dec' },
+        { hi: 29, lo: 21, name: 'L2 index', cls: 'f-tab', show: 'dec' },
+        { hi: 20, lo: 12, name: 'L1 index', cls: 'f-tab', show: 'dec' },
+        { hi: 11, lo: 0, name: 'offset', cls: 'f-virt', show: 'hex' },
+      ]);
+      // Canonical form: bits 63..48 must all copy bit 47. Otherwise
+      // `VirtAddr::new` panics and the CPU raises #GP on access.
+      const top = bits(v, 63, 47);
+      const canonical = top === 0n || top === (1n << 17n) - 1n;
+      const idx = [bits(v, 47, 39), bits(v, 38, 30), bits(v, 29, 21), bits(v, 20, 12)];
+      const off = parseHex($('w-offset').value) ?? 0n;
+      const rows = [
+        ['canonical', canonical ? 'yes' : '<span class="err">no — VirtAddr::new がpanic / アクセスで#GP</span>'],
+        ['L4[i] の位置', `CR3の表 + ${idx[0]}×8 = +${hex(idx[0] * 8n, 3)}`],
+        ['L3[i] の位置', `L4エントリが指す表 + ${idx[1]}×8 = +${hex(idx[1] * 8n, 3)}`],
+        ['L2[i] の位置', `L3エントリが指す表 + ${idx[2]}×8 = +${hex(idx[2] * 8n, 3)}`],
+        ['L1[i] の位置', `L2エントリが指す表 + ${idx[3]}×8 = +${hex(idx[3] * 8n, 3)}`],
+        ['4KiBページなら', `フレーム先頭 + ${hex(bits(v, 11, 0), 3)}`],
+        ['2MiBページなら', `L2で終了。フレーム先頭 + ${hex(bits(v, 20, 0), 6)}`],
+      ];
+      if (v >= off) rows.push(['direct mapとして見ると', `phys = virt − offset = ${hex(v - off)}`]);
+      out($('w-out'), dl(rows));
+    }
+    function preset(kind) {
+      const off = parseHex($('w-offset').value) ?? 0n;
+      const bar = parseHex($('w-bar').value) ?? 0n;
+      $('w-virt').value = hex(kind === 'alias' ? off + bar : kind === 'heap' ? 0x4444_4444_0000n : 0x5000_0000_0000n);
+      walk();
+    }
+    document.querySelectorAll('[data-preset]').forEach(b => b.addEventListener('click', () => preset(b.dataset.preset)));
+    ['w-virt', 'w-offset', 'w-bar'].forEach(id => $(id).addEventListener('input', walk));
+    preset('alias');
+
+    /* ---------- BAR decoder ---------- */
+    function bar() {
+      const v = parseHex($('b-in').value);
+      if (v === null || v > 0xffff_ffffn) { out($('b-out'), '<p class="err">32bitの16進数で入力</p>'); $('b-bits').textContent = ''; return; }
+      if ((v & 1n) === 1n) {
+        bitRow($('b-bits'), v, [
+          { hi: 31, lo: 2, name: 'I/O port base', cls: 'f-phys', show: 'hex' },
+          { hi: 1, lo: 1, name: 'reserved' },
+          { hi: 0, lo: 0, name: 'I/O space', cls: 'f-mmio' },
+        ]);
+        out($('b-out'), dl([['種類', 'I/O BAR（ポート番号）'], ['ポート', hex(v & 0xffff_fffcn, 4)], ['このPRでは', '<span class="err">MMIOとして写さない → MemoryBarError::NotMemoryBar</span>']]));
+        return;
+      }
+      bitRow($('b-bits'), v, [
+        { hi: 31, lo: 4, name: 'base address (31..4)', cls: 'f-phys', show: 'hex' },
+        { hi: 3, lo: 3, name: 'prefetch' },
+        { hi: 2, lo: 1, name: 'type' },
+        { hi: 0, lo: 0, name: 'space', cls: 'f-mmio' },
+      ]);
+      const type = bits(v, 2, 1);
+      const typeName = type === 0n ? '32bit（このBARだけで完結）' : type === 2n ? '64bit（上位32bitはBAR1 = offset 0x14）' : '予約値 → UnsupportedAddressType';
+      out($('b-out'), dl([
+        ['種類', 'メモリBAR（MMIO）'],
+        ['アドレス幅', typeName],
+        ['prefetchable', bits(v, 3, 3) ? 'yes（読んでも副作用なし）' : 'no（読むと状態が変わり得る → 必ずUC）'],
+        ['物理アドレス', `${hex(v & 0xffff_fff0n, 8)}${type === 2n ? ' ＋ (BAR1 &lt;&lt; 32)' : ''}`],
+      ]));
+    }
+    $('b-in').addEventListener('input', bar);
+    document.querySelectorAll('[data-bar]').forEach(b => b.addEventListener('click', () => { $('b-in').value = b.dataset.bar; bar(); }));
+    bar();
+
+    /* ---------- PTE decoder ---------- */
+    // Power-on default IA32_PAT: PA0..PA7 = WB, WT, UC-, UC, WB, WT, UC-, UC.
+    const PAT_DEFAULT = ['WB', 'WT', 'UC-', 'UC', 'WB', 'WT', 'UC-', 'UC'];
+    const TYPE_NOTE = { WB: 'キャッシュする（RAM向け）', WT: '書き込みは即メモリへ、読みはキャッシュ', 'UC-': 'キャッシュしない（MTRRでWCに変わり得る）', UC: 'キャッシュしない（MMIO向け）' };
+    function pte() {
+      const v = parseHex($('p-in').value);
+      if (v === null) { out($('p-out'), '<p class="err">64bitの16進数で入力</p>'); $('p-bits').textContent = ''; return; }
+      const huge = $('p-huge').checked;
+      // In a 4 KiB PTE, bit 7 is PAT. In a huge L2/L3 entry, bit 7 is PS
+      // (page size) and PAT moves to bit 12, just above the flag area.
+      const fields = [
+        { hi: 63, lo: 63, name: 'NX' },
+        { hi: 62, lo: 52, name: 'avail', cls: 'f-sign', show: 'hex' },
+        huge ? { hi: 51, lo: 13, name: 'frame番号 = addr>>12', cls: 'f-phys', show: 'hex' } : { hi: 51, lo: 12, name: 'frame番号 = addr>>12', cls: 'f-phys', show: 'hex' },
+        ...(huge ? [{ hi: 12, lo: 12, name: 'PAT', cls: 'f-mmio' }] : []),
+        { hi: 11, lo: 9, name: 'avail', cls: 'f-sign' },
+        { hi: 8, lo: 8, name: 'G' },
+        { hi: 7, lo: 7, name: huge ? 'PS' : 'PAT', cls: huge ? '' : 'f-mmio' },
+        { hi: 6, lo: 6, name: 'D' }, { hi: 5, lo: 5, name: 'A' },
+        { hi: 4, lo: 4, name: 'PCD', cls: 'f-mmio' }, { hi: 3, lo: 3, name: 'PWT', cls: 'f-mmio' },
+        { hi: 2, lo: 2, name: 'U/S' }, { hi: 1, lo: 1, name: 'R/W' }, { hi: 0, lo: 0, name: 'P' },
+      ];
+      bitRow($('p-bits'), v, fields);
+      const pat = huge ? bits(v, 12, 12) : bits(v, 7, 7);
+      const index = Number((pat << 2n) | (bits(v, 4, 4) << 1n) | bits(v, 3, 3));
+      const type = PAT_DEFAULT[index];
+      const addr = huge ? v & 0x000f_ffff_ffe0_0000n : v & 0x000f_ffff_ffff_f000n;
+      out($('p-out'), dl([
+        ['present', bits(v, 0, 0) ? 'yes' : '<span class="err">no — この先は辿れない</span>'],
+        ['書き込み', bits(v, 1, 1) ? '可' : '不可'],
+        ['指す物理アドレス', hex(addr) + (huge ? '（2MiBフレームの先頭）' : '')],
+        ['PAT添字', `PAT=${pat} PCD=${bits(v, 4, 4)} PWT=${bits(v, 3, 3)} → ${index}`],
+        ['メモリ型（既定PAT）', `<strong>${type}</strong> — ${TYPE_NOTE[type]}`],
+        ['実行', bits(v, 63, 63) ? '不可（NX）' : '可'],
+      ]));
+    }
+    $('p-in').addEventListener('input', pte);
+    $('p-huge').addEventListener('change', pte);
+    document.querySelectorAll('[data-pte]').forEach(b => b.addEventListener('click', () => { $('p-in').value = b.dataset.pte; $('p-huge').checked = b.dataset.huge === '1'; pte(); }));
+    pte();
+
+    /* ---------- STATUS ---------- */
+    function status() {
+      const v = parseHex($('s-in').value);
+      if (v === null) { out($('s-out'), '<p class="err">16進数で入力</p>'); return; }
+      bitRow($('s-bits'), v, [
+        { hi: 31, lo: 8, name: '(other)', cls: 'f-sign', show: 'hex' },
+        { hi: 7, lo: 6, name: 'SPEED', cls: 'f-mmio' },
+        { hi: 5, lo: 5, name: 'TBI' }, { hi: 4, lo: 4, name: 'TXOFF' },
+        { hi: 3, lo: 2, name: 'FuncID' },
+        { hi: 1, lo: 1, name: 'LU', cls: 'f-mmio' }, { hi: 0, lo: 0, name: 'FD' },
+      ]);
+      const sp = Number(bits(v, 7, 6));
+      out($('s-out'), dl([['link', bits(v, 1, 1) ? 'up' : 'down'], ['duplex', bits(v, 0, 0) ? 'full' : 'half'], ['speed', ['10', '100', '1000', '1000'][sp] + ' Mb/s']]));
+    }
+    $('s-in').addEventListener('input', status); status();
+
+    /* ---------- MAC ---------- */
+    function mac() {
+      const ral = parseHex($('m-ral').value), rah = parseHex($('m-rah').value);
+      if (ral === null || rah === null) { out($('m-out'), '<p class="err">16進数で入力</p>'); return; }
+      // Little-endian: byte 0 of the MAC is the lowest byte of RAL0.
+      const bytes = [0, 8, 16, 24].map(s => bits(ral, s + 7, s)).concat([0, 8].map(s => bits(rah, s + 7, s)));
+      const text = bytes.map(b => b.toString(16).padStart(2, '0')).join(':');
+      out($('m-out'), dl([['MAC', `<strong>${text}</strong>`], ['AV (RAH0 bit31)', bits(rah, 31, 31) ? '1 = 有効' : '<span class="err">0 = 無効（EEPROMから読む必要あり）</span>']]));
+    }
+    ['m-ral', 'm-rah'].forEach(id => $(id).addEventListener('input', mac)); mac();
+  });
+  </script>
+</body>
+</html>

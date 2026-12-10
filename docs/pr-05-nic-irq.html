@@ -1,0 +1,276 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="PR-05: e1000の受信割り込みをPIC経由でIDTに届け、Wakerでasyncタスクを起こす。アイドル中はhltで眠る。">
+  <meta name="theme-color" content="#f4f6fa">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <title>PR-05 受信を割り込み駆動にする / papi_os</title>
+  <script src="roadmap-theme.js"></script>
+  <link rel="stylesheet" href="roadmap.css">
+  <link rel="stylesheet" href="pr.css">
+  <script src="pr.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#content">本文へ</a>
+  <header class="topbar">
+    <a class="brand" href="./"><span class="brand-mark" aria-hidden="true">p_</span>papi_os<span class="brand-sub"> / learning lab</span></a>
+    <nav aria-label="関連ページ"><a href="./">学習ロードマップ</a><a href="pr-roadmap.html">PRロードマップ</a><a href="./#glossary">用語集</a><a href="boot-and-bus.html">Boot Datasheet</a><a href="https://github.com/puppypepper/papi_os">GitHub</a><label class="theme-control"><span class="sr-only">表示テーマ</span><select id="theme-select"><option value="system">OSに合わせる</option><option value="light">ライト</option><option value="dark">ダーク</option></select></label></nav>
+  </header>
+
+  <main id="content" class="pr-main">
+    <section class="pr-hero">
+      <div>
+        <div class="eyebrow"><span class="tiny-square" aria-hidden="true"></span> <span class="pr-code">PR-05</span> · PHASE A / NIC DRIVER · 最後</div>
+        <h1>届いたら、<br><span>起こしてもらう</span>。</h1>
+        <p class="lede">PR-04までのpollingは、何も来なくてもCPUを回し続ける。NICに「受信したら割り込みを上げて」と頼み、PICからIDTのハンドラへ、そしてWaker経由で受信タスクを起こす。既にあるtimer/keyboardの割り込みと、<code>BTreeMapExecutor</code> の <code>sleep_if_idle</code> がそのまま土台になる。</p>
+        <div class="chips"><span class="chip">学習ロードマップ: N02の発展</span><span class="chip">前提: PR-04</span><span class="chip">次: PR-06 時刻とsleep</span></div>
+      </div>
+      <aside class="done-card">
+        <h2>マージした時点で、できること</h2>
+        <ul>
+          <li>NICのIRQ番号をPCI configから読み、IDTにハンドラを登録</li>
+          <li>受信のたびにハンドラが走り、asyncの受信タスクが起きる</li>
+          <li>何も来ない間はCPUが <code>hlt</code> で眠っている（timer以外の起床なし）</li>
+        </ul>
+        <div class="terminal"><span class="dim">$ cargo run   # 期待するログの形（値は例）</span>
+NIC IRQ line: 11 → vector 43
+[irq43] ICR=0x00000080 (RXT0)
+rx task: frame len=60 type=0x0806</div>
+      </aside>
+    </section>
+
+    <section class="pr-section" aria-labelledby="path">
+      <div class="eyebrow">THE INTERRUPT PATH</div>
+      <h2 id="path">7ステップで、1枚の受信がタスクを起こすまで</h2>
+      <div class="stepper" data-stepper>
+        <ol class="step-list">
+          <li data-title="NICが割り込み原因を立てる" data-detail="IMS（0x00D0）で許可した原因だけが割り込みになる。受信なら <strong>RXT0</strong>（bit7、受信タイマ満了=フレームが書かれた）。フレームをDMAで書き終えると ICR.RXT0 が立ち、PCIの<strong>INTA#</strong>線をアサートする。">NIC: ICRとINTA#</li>
+          <li data-title="どのIRQ線に来るか" data-detail="PCIのINTA#が8259 PICのどの入力につながるかは、マザーボード（QEMUではPIIX）とBIOSが決める。BIOSが決めた番号は config space offset <code>0x3C</code>（Interrupt Line）に書いてある。QEMUのi440fxでスロット3のe1000なら <strong>11</strong> になることが多いが、<strong>ログで確かめる</strong>。">Interrupt Line (0x3C)</li>
+          <li data-title="PICのマスクを外す" data-detail="IRQ 8〜15はslave PIC、slaveはmasterのIRQ2につながっている（cascade）。slaveのIMRでIRQ11（bit3）を、masterのIMRでIRQ2（bit2）を0にしないと信号は止まる。いまの <code>initialize()</code> はBIOSのマスクを保存・復元しているので、<strong>何が開いているか</strong>を確かめる。">PICのマスク</li>
+          <li data-title="CPUがベクタに変換してIDTへ" data-detail="slaveのoffsetは <code>PIC2_OFFSET = 40</code>。IRQ11はslaveの入力3なので、ベクタは 40 + 3 = <strong>43</strong>。IF=1（<code>interrupts::enable()</code> 済み）ならCPUは今の命令を区切って <code>IDT[43]</code> のハンドラへ飛ぶ。<code>hlt</code> 中なら目を覚ます。">vector 43 → IDT</li>
+          <li data-title="ハンドラは最小限" data-detail="(1) ICRを読む：<strong>読むとクリアされ、INTA#が下がる</strong>。(2) 登録済みのWakerを <code>wake()</code>。(3) EOIをslave→masterの順に送る（slave由来の割り込みは両方に必要）。受信データはここで処理しない。heap確保やlockの長時間保持もしない。">handler: ICR → wake → EOI</li>
+          <li data-title="executorが目を覚ます" data-detail="<code>wake()</code> は <code>TaskWaker</code> によってtask idをキューへ入れるだけ。ハンドラから戻ると <code>sleep_if_idle()</code> の <code>enable_and_hlt()</code> が抜け、<code>run()</code> のループがキューからtaskを取り出してpollする。">executor: hltから復帰</li>
+          <li data-title="受信タスクがリングを空にする" data-detail="pollされたFutureは PR-04 の <code>poll_receive()</code> を <strong>Noneになるまで</strong>繰り返す（1回の割り込みで複数フレームが届いていることがある）。最後にWakerを登録し直してから、<strong>もう一度DDを確かめて</strong> Pending を返す。この順番が逆だと取りこぼす（下の比較）。">rx task: drain → Pending</li>
+        </ol>
+        <div class="stage">
+          <div class="stage-svg">
+            <svg viewBox="0 0 960 400" role="img" aria-labelledby="svg5-title">
+              <title id="svg5-title">NICからPIC、IDT、ハンドラ、executor、受信タスクへの割り込み経路</title>
+              <defs><marker id="ah5" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="context-stroke"/></marker></defs>
+              <!-- NIC -->
+              <g data-on="1 2" class="mmio">
+                <rect x="20" y="40" width="150" height="110" rx="8" class="tint-cur"/>
+                <text x="34" y="64" class="svg-title" style="fill:currentColor">e1000</text>
+                <text x="34" y="86" class="svg-small">IMS: RXT0 許可</text>
+                <text x="34" y="104" class="svg-small">ICR: RXT0 = 1</text>
+                <text x="34" y="122" class="svg-small">config 0x3C = 11</text>
+                <text x="34" y="140" class="svg-small">INTA# ↓ (level)</text>
+              </g>
+              <!-- PICs -->
+              <g data-on="2 3" class="virt">
+                <rect x="230" y="40" width="170" height="110" rx="8" class="tint-cur"/>
+                <text x="244" y="64" class="svg-title" style="fill:currentColor">slave PIC</text>
+                <text x="244" y="86" class="svg-small">IRQ8..15 → vec 40..47</text>
+                <text x="244" y="104" class="svg-small">IMR bit3 (IRQ11) = 0?</text>
+                <text x="244" y="122" class="svg-small">out → master IRQ2</text>
+                <rect x="230" y="190" width="170" height="90" rx="8" class="tint-cur"/>
+                <text x="244" y="214" class="svg-title" style="fill:currentColor">master PIC</text>
+                <text x="244" y="236" class="svg-small">IRQ0..7 → vec 32..39</text>
+                <text x="244" y="254" class="svg-small">IMR bit2 (cascade) = 0?</text>
+              </g>
+              <g data-on="2" class="mmio"><path class="arrow" d="M170 95 H228" marker-end="url(#ah5)"/><text x="176" y="88" class="svg-small" style="fill:currentColor">IRQ11</text></g>
+              <g data-on="3" class="virt"><path class="arrow" d="M315 150 V188" marker-end="url(#ah5)"/></g>
+              <!-- CPU / IDT -->
+              <g data-on="4 5">
+                <rect x="460" y="40" width="200" height="110" rx="8" class="svg-box"/>
+                <text x="474" y="64" class="svg-title">CPU</text>
+                <text x="474" y="86" class="svg-small">IF=1 · hlt中でも起きる</text>
+                <text x="474" y="104" class="svg-small">vector 43 = 40 + (11−8)</text>
+                <g class="ptab"><rect x="474" y="114" width="172" height="26" rx="4" class="tint-cur"/><text x="482" y="131" class="svg-small" style="fill:currentColor">IDT[43] → nic_interrupt_handler</text></g>
+              </g>
+              <g data-on="4"><path class="arrow" d="M400 235 C440 235, 430 95, 458 95" marker-end="url(#ah5)" style="color:var(--addr-virt)"/><text x="410" y="180" class="svg-small">INTR</text></g>
+              <!-- handler -->
+              <g data-on="5">
+                <rect x="460" y="190" width="200" height="140" rx="8" class="svg-box" style="stroke:var(--orange)"/>
+                <text x="474" y="214" class="svg-title">handler</text>
+                <text x="474" y="238" class="svg-label">1. icr = read(ICR)</text>
+                <text x="474" y="258" class="svg-small">   → クリア・INTA#解除</text>
+                <text x="474" y="280" class="svg-label">2. RX_WAKER.wake()</text>
+                <text x="474" y="302" class="svg-label">3. EOI slave → master</text>
+                <text x="474" y="320" class="svg-small">   heap確保しない・すぐ戻る</text>
+              </g>
+              <g data-on="5" class="mmio"><path class="arrow dashed" d="M470 236 C300 330, 120 250, 95 152" marker-end="url(#ah5)"/><text x="150" y="300" class="svg-small" style="fill:currentColor">read ICR (MMIO)</text></g>
+              <g data-on="5" class="virt"><path class="arrow dashed" d="M460 300 C430 300, 420 280, 402 262" marker-end="url(#ah5)"/></g>
+              <!-- executor -->
+              <g data-on="6 7" class="phys">
+                <rect x="720" y="40" width="220" height="110" rx="8" class="tint-cur"/>
+                <text x="734" y="64" class="svg-title" style="fill:currentColor">BTreeMapExecutor</text>
+                <text x="734" y="86" class="svg-small">task_id_queue ← rx task</text>
+                <text x="734" y="104" class="svg-small">sleep_if_idle: sti; hlt を抜ける</text>
+                <text x="734" y="122" class="svg-small">run(): pop → poll</text>
+              </g>
+              <g data-on="6" class="phys"><path class="arrow" d="M660 280 C700 280, 700 95, 718 95" marker-end="url(#ah5)"/><text x="672" y="200" class="svg-small" style="fill:currentColor">wake()</text></g>
+              <g data-on="7">
+                <rect x="720" y="190" width="220" height="140" rx="8" class="svg-box" style="stroke:var(--green)"/>
+                <text x="734" y="214" class="svg-title">rx task (Future)</text>
+                <text x="734" y="238" class="svg-small">while let Some(f) = poll_receive()</text>
+                <text x="734" y="256" class="svg-small">    handle(f)</text>
+                <text x="734" y="278" class="svg-small">RX_WAKER.register(cx.waker())</text>
+                <text x="734" y="296" class="svg-small">もう一度DDを確認 → なければ</text>
+                <text x="734" y="314" class="svg-small">return Pending</text>
+              </g>
+              <g data-on="7" class="phys"><path class="arrow" d="M830 150 V188" marker-end="url(#ah5)"/></g>
+              <g data-on="*"><text x="20" y="380" class="svg-small">level-triggered: ICRを読まずにEOIすると、線が上がったままなので同じ割り込みが即座に繰り返される（割り込み嵐）。</text></g>
+            </svg>
+          </div>
+          <div class="step-detail" aria-live="polite"></div>
+          <div class="step-controls"><button class="btn" type="button" data-prev>← 前へ</button><button class="btn primary-ish" type="button" data-next>次へ →</button></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="pr-section" aria-labelledby="race">
+      <div class="eyebrow">THE LOST WAKEUP</div>
+      <h2 id="race">「登録してから、もう一度見る」の理由</h2>
+      <p class="sub">割り込みは命令と命令の間のどこにでも割り込める。順番を1つ間違えると、フレームが届いているのに誰も起きない。</p>
+      <div class="tool">
+        <div class="row"><button class="btn" type="button" id="race-step">1 tick 進める</button><button class="btn" type="button" id="race-reset">最初から</button></div>
+        <div class="grid-2">
+          <div><h3 style="font-size:14px">✗ 見てから登録</h3><ol id="race-bad" class="out"></ol></div>
+          <div><h3 style="font-size:14px">✓ 登録してから、もう一度見る</h3><ol id="race-good" class="out"></ol></div>
+        </div>
+        <p id="race-out" class="note" aria-live="polite"></p>
+      </div>
+    </section>
+
+    <section class="pr-section" aria-labelledby="ims">
+      <div class="eyebrow">IMS 0x00D0 / ICR 0x00C0</div>
+      <h2 id="ims">どの原因で割り込ませるか</h2>
+      <div class="tool">
+        <div class="row"><label>IMS / ICR <input type="text" id="i-in" value="0xc4" style="min-width:120px"></label><span class="note" style="margin:0;border:0">例: RXT0 | RXO | LSC = 0xc4</span></div>
+        <div id="i-bits" class="bitrow" aria-hidden="true"></div>
+        <div id="i-out" class="out" aria-live="polite"></div>
+      </div>
+    </section>
+
+    <section class="pr-section" aria-labelledby="hints">
+      <div class="eyebrow">YOUR TURN · HINTS</div>
+      <h2 id="hints">実装のヒント</h2>
+      <ul class="files card">
+        <li><code>src/arch/x86_64/pci.rs</code><span>offset <code>0x3C</code> の Interrupt Line を読む <span class="badge edit">変更</span></span></li>
+        <li><code>src/arch/x86_64/pic.rs</code><span><code>InterruptIndex</code> にNICを追加、IRQ単位のunmask <span class="badge edit">変更</span></span></li>
+        <li><code>src/arch/x86_64/interrupts.rs</code><span>IDTへハンドラ登録 <span class="badge edit">変更</span></span></li>
+        <li><code>src/drivers/e1000/irq.rs</code><span>Wakerの置き場所と、受信Future <span class="badge new">新規候補</span></span></li>
+      </ul>
+      <details class="hint"><summary>IRQ番号は定数？実行時？ <span class="lv">ヒント1</span></summary><div>
+        <p>IDTは <code>lazy_static</code> で一度だけ作られる。IRQ番号を実行時に読むなら「PCI scan → IDT構築」の順にするか、IRQ8〜15全部に同じハンドラを置いて中で振り分ける。最初は「ログで11を確認 → 定数にしてassertで確かめる」で十分。</p>
+      </div></details>
+      <details class="hint"><summary>Wakerをどこに置く？ <span class="lv">ヒント2</span></summary><div>
+        <p>ハンドラとタスクの両方から触れる <code>static</code> が要る。<code>spin::Mutex&lt;Option&lt;Waker&gt;&gt;</code> を使うなら、<strong>タスク側でlockする間は割り込みを無効化</strong>する（lock中に割り込まれ、ハンドラが同じlockを取ろうとするとデッドロック）。lock無しで済ませたい場合は <code>AtomicWaker</code> パターン（futures-util）を調べる。</p>
+      </div></details>
+      <details class="hint"><summary>EOIの順番 <span class="lv">ヒント3</span></summary><div>
+        <p>既存の <code>notify_end_of_interrupt(vector)</code> がslave由来かを判定してslave→masterの両方に送っているか確かめる。keyboard（IRQ1）はmasterだけなので、これまでslave側の経路は試されていない可能性がある。</p>
+      </div></details>
+      <details class="hint"><summary>ハンドラの形（疑似コード） <span class="lv">ヒント4</span></summary><div>
+<pre class="code">// IDT entry for the NIC's legacy INTx interrupt (vector 43 in this setup).
+//
+// PCI INTx is *level-triggered*: the NIC keeps INTA# asserted while any
+// enabled cause bit in ICR is set. Reading ICR clears those bits and lets
+// the line drop. If we sent EOI without reading ICR, the PIC would see
+// the line still asserted and re-deliver the same interrupt immediately,
+// starving everything else (an interrupt storm).
+//
+// Keep the handler tiny: no heap allocation, no frame parsing. It only
+// records "something happened" and wakes the task that does the work.
+extern "x86-interrupt" fn nic_interrupt_handler(_frame: InterruptStackFrame) {
+    let icr = e1000_read_reg(ICR);      // read-to-clear: deasserts INTA#
+    if icr & (RXT0 | RXO) != 0 {
+        RX_WAKER.wake();                // push the rx task id onto the queue
+    }
+    // IRQ11 came through the slave PIC, so both PICs need an EOI.
+    PICS.lock().notify_end_of_interrupt(NIC_VECTOR);
+}</pre>
+      </div></details>
+      <div class="grid-2" style="margin-top:16px">
+        <div class="card"><h3>説明してみる</h3><ul>
+          <li>edge-triggeredとlevel-triggeredで、ICRを読み忘れたときの症状はどう違う？</li>
+          <li>1回の割り込みで、受信タスクは何枚処理すべき？</li>
+          <li>Wakerの登録とDDの再確認の順番を逆にすると、何が起こる？</li>
+        </ul></div>
+        <div class="card"><h3>このPRでやらないこと</h3><ul>
+          <li>APIC / IOAPIC / MSI（8259 PICのまま）</li>
+          <li>送信完了割り込み（TXDW）の活用</li>
+          <li>割り込みの間引き（ITR）</li>
+        </ul></div>
+      </div>
+    </section>
+
+    <nav class="pr-pager" aria-label="PR間の移動">
+      <a href="pr-04-rx.html"><small>前のPR</small>← PR-04 フレームを受信する</a>
+      <a class="next" href="pr-roadmap.html"><small>一覧へ</small>PR-06以降はPRロードマップへ →</a>
+    </nav>
+  </main>
+  <footer><a class="brand" href="./">papi_os<span class="brand-sub"> / a work in understanding</span></a><span>QEMUの値は例。自分のログで置き換えて確かめる。</span></footer>
+
+  <script>
+  document.addEventListener('DOMContentLoaded', () => {
+    const $ = id => document.getElementById(id);
+    const { parseHex, bitRow, bits } = window.PR;
+
+    /* ---------- lost-wakeup comparison ----------
+     * Both columns run in lock step; at tick 2 the interrupt arrives.
+     * Events marked `bad` are the moment the wakeup is lost. */
+    const BAD = [
+      ['task: poll_receive() → None（まだ何も無い）'],
+      ['⚡ IRQ: フレーム到着 → RX_WAKER.wake()… でも誰も登録していない', 'bad'],
+      ['task: RX_WAKER.register(waker)'],
+      ['task: return Pending'],
+      ['executor: キュー空 → hlt。フレームはリングにあるのに、次の受信まで眠り続ける', 'bad'],
+    ];
+    const GOOD = [
+      ['task: RX_WAKER.register(waker)'],
+      ['⚡ IRQ: フレーム到着 → wake() → task id をキューへ', 'ok'],
+      ['task: もう一度 poll_receive() → Some(frame) → 処理'],
+      ['task: None になったら return Pending'],
+      ['executor: キューにtask id がある → もう一度poll（取りこぼしなし）', 'ok'],
+    ];
+    let t = 0;
+    function render() {
+      const fill = (el, rows) => {
+        el.innerHTML = '';
+        rows.forEach((r, i) => {
+          const li = document.createElement('li');
+          li.textContent = r[0];
+          li.style.opacity = i < t ? 1 : .25;
+          if (i < t && r[1] === 'bad') li.className = 'err';
+          if (i < t && r[1] === 'ok') li.style.color = 'var(--green)';
+          el.appendChild(li);
+        });
+      };
+      fill($('race-bad'), BAD); fill($('race-good'), GOOD);
+      $('race-out').textContent = t >= 5 ? '違いはtaskの2行の順番だけ。割り込みが「見た後・登録する前」に来ると、wake()は空振りする。' : `tick ${t} / 5`;
+    }
+    $('race-step').addEventListener('click', () => { t = Math.min(5, t + 1); render(); });
+    $('race-reset').addEventListener('click', () => { t = 0; render(); });
+    render();
+
+    /* ---------- IMS / ICR ---------- */
+    const NOTES = { 0: 'TXDW: 送信descriptorの書き戻し完了', 1: 'TXQE: 送信キューが空', 2: 'LSC: link状態の変化', 3: 'RXSEQ: 受信シーケンスエラー', 4: 'RXDMT0: 空き受信descriptorが少ない（返却が遅い）', 6: 'RXO: 受信オーバーラン（捨てた）', 7: 'RXT0: 受信した（本命）' };
+    function ims() {
+      const v = parseHex($('i-in').value);
+      if (v === null || v > 0xffff_ffffn) { $('i-out').innerHTML = '<p class="err">32bitの16進数</p>'; return; }
+      bitRow($('i-bits'), v, [
+        { hi: 31, lo: 8, name: '…', cls: 'f-sign', show: 'hex' },
+        { hi: 7, lo: 7, name: 'RXT0', cls: 'f-mmio' }, { hi: 6, lo: 6, name: 'RXO' }, { hi: 5, lo: 5, name: 'rsv' }, { hi: 4, lo: 4, name: 'RXDMT0' },
+        { hi: 3, lo: 3, name: 'RXSEQ' }, { hi: 2, lo: 2, name: 'LSC' }, { hi: 1, lo: 1, name: 'TXQE' }, { hi: 0, lo: 0, name: 'TXDW' },
+      ]);
+      const on = Object.keys(NOTES).filter(k => bits(v, +k, +k));
+      $('i-out').innerHTML = on.length ? '<ul>' + on.map(k => `<li>${NOTES[k]}</li>`).join('') + '</ul>' : '<p>どの原因も選ばれていない → 割り込みは来ない</p>';
+    }
+    $('i-in').addEventListener('input', ims); ims();
+  });
+  </script>
+</body>
+</html>
