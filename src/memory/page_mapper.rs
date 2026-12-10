@@ -5,8 +5,8 @@ use crate::memory::BootInfoFrameAllocator;
 use x86_64::registers::control::{Cr3, Cr3Flags};
 use x86_64::structures::paging::mapper::{MapToError, MappedFrame, TranslateResult};
 use x86_64::structures::paging::{
-    FrameAllocator, Mapper, OffsetPageTable, Page, PageTable, PageTableFlags, PhysFrame, Size4KiB,
-    Translate,
+    FrameAllocator, Mapper, OffsetPageTable, Page, PageTable, PageTableFlags, PhysFrame, Size2MiB,
+    Size4KiB, Translate,
 };
 use x86_64::{PhysAddr, VirtAddr};
 
@@ -229,6 +229,24 @@ impl PageMapper {
             TranslateResult::InvalidFrameAddress(_) => Err(LookupError::InvalidFrameAddress),
         }
     }
+
+    pub fn update_flags(
+        &mut self,
+        virt_addr_raw: u64,
+        flags: PageTableFlags,
+    ) -> Result<(), UpdateFlagsError> {
+        let virt_addr: VirtAddr = VirtAddr::new(virt_addr_raw);
+        let page: Page<Size2MiB> = Page::containing_address(virt_addr);
+
+        let flush = unsafe {
+            self.page_table
+                .update_flags(page, flags)
+                .map_err(|_| UpdateFlagsError::UpdateFailed)?
+        };
+
+        flush.flush();
+        Ok(())
+    }
 }
 
 /// Failures while mapping a caller-selected physical frame.
@@ -273,4 +291,9 @@ pub enum LookupError {
     /// An entry points to a physical address that is not a valid frame
     /// start for its page size (a corrupted or unexpected page table).
     InvalidFrameAddress,
+}
+
+#[derive(Debug)]
+pub enum UpdateFlagsError {
+    UpdateFailed,
 }

@@ -19,7 +19,7 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 use bootloader::{entry_point, BootInfo};
 use core::panic::PanicInfo;
-use x86_64::structures::paging::FrameAllocator;
+use x86_64::structures::paging::{FrameAllocator, PageTableFlags};
 
 // `entry_point!` generates the `_start` symbol with the ABI expected by the
 // bootloader and passes startup information as `&'static BootInfo`.
@@ -131,6 +131,17 @@ fn kernel_main(boot_info: &'static BootInfo) -> ! {
                     );
                 }
             }
+
+            let entry = page_mapper.look_up_mapping(nic_direct_map_virt);
+            serial_println!("{:?}", entry);
+
+            let mmio_flags = PageTableFlags::PRESENT
+                | PageTableFlags::WRITABLE
+                | PageTableFlags::NO_CACHE
+                | PageTableFlags::WRITE_THROUGH;
+            page_mapper
+                .update_flags(nic_direct_map_virt, mmio_flags)
+                .expect("failed to update flags");
         }
         None => {
             serial_println!("No network device found.");
