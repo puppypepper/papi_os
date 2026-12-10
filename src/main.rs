@@ -104,7 +104,21 @@ fn kernel_main(boot_info: &'static BootInfo) -> ! {
                 }
             }
 
-            page_mapper.translate_addr(nic_mmio_phys + physical_memory_offset.as_u64());
+            // The bootloader's `map_physical_memory` feature maps physical
+            // memory at `physical_memory_offset` (a direct map). Check whether
+            // that direct map already reaches the NIC's MMIO address:
+            // - Some(phys): a second (alias) mapping of the NIC registers
+            //   already exists, created with normal cacheable attributes.
+            // - None: no alias exists at that address in the direct map.
+            // The answer decides which cache attributes are safe to use when
+            // we map the NIC with `map_physical_page`.
+            let nic_direct_map_virt: u64 = physical_memory_offset.as_u64() + nic_mmio_phys;
+            let nic_direct_map_phys = page_mapper.translate_addr(nic_direct_map_virt);
+            serial_println!(
+                "NIC direct-map alias: virt={:#018x} -> {:?}",
+                nic_direct_map_virt,
+                nic_direct_map_phys
+            );
         }
         None => {
             serial_println!("No network device found.");

@@ -4,7 +4,10 @@ use crate::memory::page_mapper::MapPhysicalPageError::{
 use crate::memory::BootInfoFrameAllocator;
 use x86_64::registers::control::{Cr3, Cr3Flags};
 use x86_64::structures::paging::mapper::MapToError;
-use x86_64::structures::paging::{FrameAllocator, Mapper, OffsetPageTable, Page, PageTable, PageTableFlags, PhysFrame, Size4KiB, Translate};
+use x86_64::structures::paging::{
+    FrameAllocator, Mapper, OffsetPageTable, Page, PageTable, PageTableFlags, PhysFrame, Size4KiB,
+    Translate,
+};
 use x86_64::{PhysAddr, VirtAddr};
 
 // Build a mapper for the page tables that the bootloader already installed.
@@ -171,6 +174,19 @@ impl PageMapper {
         Ok(())
     }
 
+    /// Looks up which physical address a virtual address currently maps to.
+    ///
+    /// This walks the active page tables in software, the same way the CPU
+    /// does on a TLB miss (level 4 -> 3 -> 2 -> 1). It only reads page-table
+    /// entries: no mapping is changed and the target memory is not accessed.
+    ///
+    /// Returns `None` if any level has no present entry (unmapped). Returns
+    /// `Some(phys)` including the offset within the page, so the result works
+    /// for any address, not only page starts. Huge pages (2 MiB / 1 GiB) are
+    /// handled as well.
+    ///
+    /// # Panics
+    /// Panics if `virt_addr_raw` is not canonical (rejected by `VirtAddr::new`).
     pub fn translate_addr(&self, virt_addr_raw: u64) -> Option<PhysAddr> {
         self._inner.translate_addr(VirtAddr::new(virt_addr_raw))
     }
