@@ -113,12 +113,24 @@ fn kernel_main(boot_info: &'static BootInfo) -> ! {
             // The answer decides which cache attributes are safe to use when
             // we map the NIC with `map_physical_page`.
             let nic_direct_map_virt: u64 = physical_memory_offset.as_u64() + nic_mmio_phys;
-            let nic_direct_map_phys = page_mapper.translate_addr(nic_direct_map_virt);
-            serial_println!(
-                "NIC direct-map alias: virt={:#018x} -> {:?}",
-                nic_direct_map_virt,
-                nic_direct_map_phys
-            );
+            let nic_direct_map_phys = page_mapper.virt_to_phys(nic_direct_map_virt);
+            // `virt_to_phys` returns a plain u64, and `{:?}` would print it in
+            // decimal. Unwrap the Option here so the address prints in hex.
+            match nic_direct_map_phys {
+                Some(phys) => {
+                    serial_println!(
+                        "NIC direct-map alias: virt={:#018x} -> phys={:#018x}",
+                        nic_direct_map_virt,
+                        phys
+                    );
+                }
+                None => {
+                    serial_println!(
+                        "NIC direct-map alias: virt={:#018x} -> not mapped",
+                        nic_direct_map_virt
+                    );
+                }
+            }
         }
         None => {
             serial_println!("No network device found.");
