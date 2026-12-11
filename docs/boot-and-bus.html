@@ -1,58 +1,54 @@
 <!doctype html>
-<html lang="en">
+<html lang="ja">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Boot Datasheet</title>
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Spectral:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="papi_osのkernel_mainが起動時に行う14ステップを、CPUレジスタ・RAM・MMIO・デバイスの1枚の図でたどる。">
+  <meta name="theme-color" content="#f4f6fa">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <title>Boot Datasheet / papi_os</title>
+  <script src="roadmap-theme.js"></script>
+  <link rel="stylesheet" href="roadmap.css">
+  <link rel="stylesheet" href="pr.css">
+  <link rel="stylesheet" href="glossary-drawer.css">
+  <script src="glossary-data.js" defer></script>
+  <script src="glossary-drawer.js" defer></script>
 <style>
   /*
     Layout concept: one persistent datasheet "stage" (CPU — RAM address
     map — MMIO windows — devices bus) that a 14-step index drives via
     data-state attributes; a sidebar and prev/next step through it.
+
+    Colours, header, hero and footer come from roadmap.css + pr.css, like
+    the PR pages. The SVG below still uses the datasheet's own variable
+    names, so they are mapped onto the shared palette here; the dark theme
+    follows automatically because roadmap.css redefines the originals.
   */
-  :root{
-    --bg:#ECE7D6;
-    --surface:#F6F3E7;
-    --ink:#211D14;
-    --ink-muted:#6B6650;
-    --line:#C7BFA0;
-    --accent:#A23324;
-    color-scheme: light;
+  :root{ --surface:var(--paper); --ink-muted:var(--muted); --accent:var(--blue); }
+  .mono{ font-family:ui-monospace,SFMono-Regular,Consolas,monospace; }
+  .boot-hero{ grid-template-columns:1fr; padding-bottom:6px; }
+  .boot-hero .lede{ max-width:72ch; }
+
+  /* Same card shape as the PR pages' .stepper: step list | stage. */
+  .board{ display:grid; grid-template-columns:220px 1fr; background:var(--paper); border:1px solid var(--line); border-radius:12px; overflow:hidden; align-items:stretch; }
+  nav.steplist{ display:flex; flex-direction:column; gap:3px; padding:10px; border-right:1px solid var(--line); background:#fafbfe; }
+  :root[data-theme="dark"] nav.steplist{ background:#141e2c; }
+  nav.steplist button{ all:unset; box-sizing:border-box; cursor:pointer; font-family:ui-monospace,SFMono-Regular,Consolas,monospace; font-size:12.5px; line-height:1.4; padding:8px 10px; border-radius:6px; color:var(--muted); }
+  nav.steplist button .n{ opacity:.7; margin-right:8px; }
+  nav.steplist button:hover:not([aria-current="step"]){ background:var(--tint); color:var(--ink); }
+  nav.steplist button[aria-current="step"]{ background:var(--blue); color:#fff; font-weight:600; }
+  :root[data-theme="dark"] nav.steplist button[aria-current="step"]{ color:var(--bg); }
+  nav.steplist button:focus-visible{ outline:3px solid var(--blue); outline-offset:2px; }
+  .board-main{ min-width:0; display:flex; flex-direction:column; }
+  @media (max-width:760px){
+    .board{ grid-template-columns:1fr; }
+    nav.steplist{ flex-direction:row; overflow-x:auto; border-right:0; border-bottom:1px solid var(--line); }
+    nav.steplist button{ white-space:nowrap; }
   }
-  @media (prefers-color-scheme: dark){
-    :root:not([data-theme="light"]){
-      --bg:#15130D; --surface:#1E1B12; --ink:#ECE6D3; --ink-muted:#9A947C;
-      --line:#3A3526; --accent:#E2654A; color-scheme: dark;
-    }
-  }
-  :root[data-theme="dark"]{
-    --bg:#15130D; --surface:#1E1B12; --ink:#ECE6D3; --ink-muted:#9A947C;
-    --line:#3A3526; --accent:#E2654A; color-scheme: dark;
-  }
 
-  *{ box-sizing: border-box; }
-  body{ margin:0; background: var(--bg); color: var(--ink); font-family:'Spectral', Georgia, serif; }
-  .page{ max-width: 76rem; margin: 0 auto; padding-inline: 20px; padding-block: 24px 56px; }
-  .mono{ font-family:'JetBrains Mono','SFMono-Regular',Consolas,monospace; }
-  .docbar{ display:flex; flex-wrap:wrap; justify-content:space-between; gap:8px 20px; font-size:.68rem; letter-spacing:.1em; text-transform:uppercase; color:var(--ink-muted); border-bottom:1px solid var(--line); padding-bottom:10px; }
-  header.title-block{ padding-block:20px 10px; border-bottom:2px solid var(--ink); }
-  .kicker{ font-size:.72rem; letter-spacing:.16em; text-transform:uppercase; color:var(--accent); font-family:'JetBrains Mono',monospace; font-weight:600; }
-  h1{ font-size:clamp(1.6rem,4vw,2.2rem); font-weight:600; margin:.3em 0 .2em; text-wrap:balance; }
-
-  .board{ display:grid; grid-template-columns: 200px 1fr; gap:20px; margin-top:22px; align-items:start; }
-  @media (max-width:760px){ .board{ grid-template-columns:1fr; } }
-
-  nav.steplist{ display:flex; flex-direction:column; gap:3px; background:var(--surface); border:1px solid var(--line); border-radius:2px; padding:8px; }
-  nav.steplist button{ all:unset; cursor:pointer; font-family:'JetBrains Mono',monospace; font-size:.72rem; padding:7px 9px; border-radius:2px; color:var(--ink-muted); line-height:1.3; }
-  nav.steplist button .n{ opacity:.6; margin-right:6px; }
-  nav.steplist button[aria-current="step"]{ background:var(--accent); color:var(--bg); font-weight:600; }
-  nav.steplist button:focus-visible{ outline:2px solid var(--accent); outline-offset:1px; }
-  nav.steplist button:hover:not([aria-current="step"]){ background:var(--line); color:var(--ink); }
-
-  .stage-wrap{ overflow-x:auto; background:var(--surface); border:1px solid var(--line); border-radius:2px; padding:10px; }
-  .stage-wrap svg{ display:block; width:980px; max-width:none; height:auto; color:var(--ink); }
+  .stage-wrap{ overflow-x:auto; padding:14px; }
+  /* Fit the card on desktop; below 760px wide the stage scrolls instead of shrinking the labels. */
+  .stage-wrap svg{ display:block; width:100%; min-width:760px; height:auto; color:var(--ink); }
 
   .part{ transition: opacity .35s ease, color .35s ease; }
   .part[data-state="hidden"]{ opacity:0; }
@@ -65,24 +61,25 @@
   .block[data-filled="1"]{ opacity:1; }
   #arrow-layer path{ fill:none; stroke:var(--accent); stroke-width:1.2; transition:opacity .3s ease; }
   #arrow-layer path.dashed{ stroke-dasharray:4 3; }
-  #arrow-layer text{ font-family:'JetBrains Mono',monospace; font-size:8px; fill:var(--ink); }
+  #arrow-layer text{ font-family:ui-monospace,SFMono-Regular,Consolas,monospace; font-size:8px; fill:var(--ink); }
   #halt-badge{ opacity:0; transition:opacity .3s ease; }
   #halt-badge[data-on="1"]{ opacity:1; }
   @media (prefers-reduced-motion: reduce){
     .part, .block, #arrow-layer path, #halt-badge{ transition:none !important; }
   }
 
-  .caption-panel{ margin-top:18px; border-top:1px solid var(--line); padding-top:16px; display:grid; grid-template-columns:1fr auto; gap:14px 24px; align-items:start; }
+  /* Caption sits under the stage like .step-detail on the PR pages. */
+  .caption-panel{ border-top:1px solid var(--line); padding:14px 18px 16px; display:grid; grid-template-columns:1fr auto; gap:14px 24px; align-items:start; }
   @media (max-width:640px){ .caption-panel{ grid-template-columns:1fr; } }
-  .step-head{ display:flex; align-items:baseline; gap:10px; margin-bottom:6px; flex-wrap:wrap; }
-  .step-no{ font-family:'JetBrains Mono',monospace; font-size:.75rem; color:var(--ink-muted); }
-  .step-fn{ font-family:'JetBrains Mono',monospace; font-weight:600; font-size:1.1rem; }
-  .caption{ font-size:.95rem; line-height:1.6; max-width:62ch; margin:0; }
+  .step-head{ display:flex; align-items:baseline; gap:10px; margin-bottom:4px; flex-wrap:wrap; }
+  .step-no{ font-family:ui-monospace,SFMono-Regular,Consolas,monospace; font-size:12px; color:var(--muted); }
+  .step-fn{ font-family:ui-monospace,SFMono-Regular,Consolas,monospace; font-weight:700; font-size:15px; }
+  .caption{ font-size:14px; line-height:1.75; max-width:68ch; margin:0; }
   .controls{ display:flex; align-items:center; gap:10px; }
-  .controls button{ font-family:'JetBrains Mono',monospace; font-size:.78rem; background:var(--ink); color:var(--bg); border:none; padding:8px 14px; border-radius:2px; cursor:pointer; }
-  .controls button:disabled{ opacity:.35; cursor:default; }
-  .controls button:focus-visible{ outline:2px solid var(--accent); outline-offset:2px; }
-  .counter{ font-family:'JetBrains Mono',monospace; font-size:.72rem; color:var(--ink-muted); white-space:nowrap; }
+  .controls button{ border:1px solid var(--line); background:var(--paper); color:var(--ink); border-radius:6px; padding:6px 12px; font-size:13px; }
+  .controls button:hover:not(:disabled){ background:var(--tint); }
+  .controls button:focus-visible{ outline:3px solid var(--blue); outline-offset:2px; }
+  .counter{ font-family:ui-monospace,SFMono-Regular,Consolas,monospace; font-size:12px; color:var(--muted); white-space:nowrap; }
 
   /* Invisible hit areas laid over each register row of the CPU symbol.
      The rows live inside <symbol>/<use>, whose shadow tree can't be targeted
@@ -90,18 +87,16 @@
   #reg-hits rect{ fill:transparent; stroke:transparent; stroke-width:1.4; pointer-events:all; cursor:help; }
   #reg-hits rect:hover, #reg-hits rect:focus-visible, #reg-hits rect[data-open="1"]{ stroke:var(--accent); outline:none; }
 
-  .reg-tip{ position:fixed; z-index:10; width:min(340px, calc(100vw - 32px)); background:var(--surface); color:var(--ink); border:1px solid var(--ink); border-radius:2px; padding:10px 12px 11px; box-shadow:0 6px 18px rgb(0 0 0 / .18); font-size:.82rem; line-height:1.5; pointer-events:none; }
+  .reg-tip{ position:fixed; z-index:10; width:min(340px, calc(100vw - 32px)); background:var(--paper); color:var(--ink); border:1px solid var(--line); border-radius:8px; padding:10px 12px 11px; box-shadow:0 8px 24px #19253926; font-size:13px; line-height:1.6; pointer-events:none; }
   .reg-tip[hidden]{ display:none; }
-  .reg-tip .rt-name{ font-family:'JetBrains Mono',monospace; font-weight:700; color:var(--accent); }
-  .reg-tip .rt-full{ font-family:'JetBrains Mono',monospace; font-size:.68rem; letter-spacing:.06em; text-transform:uppercase; color:var(--ink-muted); margin-left:6px; }
+  .reg-tip .rt-name{ font-family:ui-monospace,SFMono-Regular,Consolas,monospace; font-weight:700; color:var(--accent); }
+  .reg-tip .rt-full{ font-family:ui-monospace,SFMono-Regular,Consolas,monospace; font-size:11px; letter-spacing:.06em; text-transform:uppercase; color:var(--muted); margin-left:6px; }
   .reg-tip p{ margin:.45em 0 0; }
-  .reg-tip .rt-label{ font-family:'JetBrains Mono',monospace; font-size:.66rem; letter-spacing:.1em; text-transform:uppercase; color:var(--ink-muted); display:block; margin-top:.6em; }
-  .reg-tip code{ font-family:'JetBrains Mono',monospace; font-size:.92em; }
+  .reg-tip .rt-label{ font-family:ui-monospace,SFMono-Regular,Consolas,monospace; font-size:10.5px; letter-spacing:.1em; text-transform:uppercase; color:var(--muted); display:block; margin-top:.6em; }
+  .reg-tip code{ font-family:ui-monospace,SFMono-Regular,Consolas,monospace; font-size:.92em; }
 
-  .panic-inset{ margin-top:14px; border:1px solid var(--accent); border-radius:2px; padding:10px 12px; font-size:.82rem; line-height:1.5; background:var(--surface); }
-  .panic-inset b{ color:var(--accent); }
-
-  footer{ margin-top:22px; padding-top:14px; border-top:1px solid var(--line); font-family:'JetBrains Mono',monospace; font-size:.68rem; letter-spacing:.08em; text-transform:uppercase; color:var(--ink-muted); }
+  .panic-inset{ margin-top:12px; border:1px solid var(--line); border-left:3px solid var(--orange); border-radius:8px; padding:10px 12px; font-size:13px; line-height:1.6; background:var(--tint); }
+  .panic-inset b{ color:var(--orange); }
 </style>
 </head>
 <body>
@@ -133,21 +128,28 @@
   </defs>
 </svg>
 
-<div class="page">
-  <div class="docbar">
-    <span><a href="./" style="color:inherit">Learning Roadmap</a> · papi_os · boot sequence</span>
-    <span>doc papi-os-boot · rev 2026.10 · preliminary</span>
-  </div>
+<a class="skip-link" href="#content">本文へ</a>
+<header class="topbar">
+  <a class="brand" href="./"><span class="brand-mark" aria-hidden="true">p_</span>papi_os<span class="brand-sub"> / learning lab</span></a>
+  <nav aria-label="関連ページ"><a href="./">学習ロードマップ</a><a href="pr-roadmap.html">PRロードマップ</a><a href="./#glossary">用語集</a><a href="boot-and-bus.html" aria-current="page">Boot Datasheet</a><a href="https://github.com/puppypepper/papi_os">GitHub</a><label class="theme-control"><span class="sr-only">表示テーマ</span><select id="theme-select"><option value="system">OSに合わせる</option><option value="light">ライト</option><option value="dark">ダーク</option></select></label></nav>
+</header>
 
-  <header class="title-block">
-    <div class="kicker">Reference manual</div>
-    <h1>Boot Datasheet</h1>
-  </header>
+<main id="content" class="pr-main">
+  <section class="pr-hero boot-hero">
+    <div>
+      <div class="eyebrow"><span class="tiny-square" aria-hidden="true"></span> BOOT DATASHEET · REFERENCE</div>
+      <h1>Boot Datasheet</h1>
+      <p class="lede"><code>kernel_main</code> が起動時に行う14ステップを、CPUレジスタ・RAMのアドレスマップ・MMIO・デバイスバスを1枚にまとめた図でたどる。左の一覧か Prev / Next でステップを切り替え、CPUのレジスタ名にカーソルを合わせると説明が出る。</p>
+    </div>
+  </section>
 
+  <section class="pr-section" aria-labelledby="boot-steps" lang="en">
+    <div class="eyebrow">BOOT SEQUENCE</div>
+    <h2 id="boot-steps" lang="ja">kernel_main の14ステップ</h2>
   <div class="board">
     <nav class="steplist" id="steplist" aria-label="Boot steps"></nav>
 
-    <div>
+    <div class="board-main">
       <div class="stage-wrap">
         <svg id="stage" viewBox="0 0 980 620" role="img" aria-label="System stage showing CPU registers, RAM address map, MMIO windows, and a device bus, with the current boot step's active parts highlighted.">
 
@@ -340,8 +342,10 @@
     </div>
   </div>
 
-  <footer>papi_os reference series · figures reflect source at time of publication, not a fixed spec</footer>
-</div>
+  </section>
+</main>
+
+<footer><a class="brand" href="./">papi_os<span class="brand-sub"> / a work in understanding</span></a><span>図はソースを読んだ時点の記録で、固定の仕様ではありません。</span></footer>
 
 <script>
 (function(){
