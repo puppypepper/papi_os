@@ -3,13 +3,16 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="PR-01: e1000のBAR0から物理アドレスを取り出し、ページテーブルをたどってキャッシュしないMMIO窓を作り、MACアドレスを読む。">
+  <meta name="description" content="PR-01: e1000のBAR0から物理アドレスを取り出し、ページテーブルをたどってMMIO領域をキャッシュしない属性でマップし、MACアドレスを読む。">
   <meta name="theme-color" content="#f4f6fa">
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <title>PR-01 NICのレジスタを読む / papi_os</title>
   <script src="roadmap-theme.js"></script>
   <link rel="stylesheet" href="roadmap.css">
   <link rel="stylesheet" href="pr.css">
+  <link rel="stylesheet" href="glossary-drawer.css">
+  <script src="glossary-data.js" defer></script>
+  <script src="glossary-drawer.js" defer></script>
   <script src="pr.js" defer></script>
 </head>
 <body>
@@ -23,16 +26,16 @@
     <section class="pr-hero">
       <div>
         <div class="eyebrow"><span class="tiny-square" aria-hidden="true"></span> <span class="pr-code">PR-01</span> · PHASE A / NIC DRIVER · いま作業中</div>
-        <h1>NICのレジスタを、<br><span>正しい窓</span>から読む。</h1>
-        <p class="lede">PCIで見つけたe1000のBAR0は「物理アドレス」。CPUが命令で触れるのは「仮想アドレス」。その間にあるページテーブル（CR3 → L4 → L3 → L2 → L1）をたどり、キャッシュしない属性でMMIOを仮想空間へ写して、MACアドレスを読み出すまでが1つのPR。</p>
+        <h1>NICのレジスタを<br><span>キャッシュせずに</span>読む。</h1>
+        <p class="lede">PCIで見つけたe1000のBAR0は「物理アドレス」。CPUの命令が使うのは「仮想アドレス」。その間にあるページテーブル（CR3 → L4 → L3 → L2 → L1）をたどり、MMIO領域をキャッシュしない属性で仮想アドレスにマップして、MACアドレスを読み出すまでが1つのPR。</p>
         <div class="chips"><span class="chip">学習ロードマップ: F02 / N01前半</span><span class="chip now">branch: feature/nic</span><span class="chip">前提: なし</span><span class="chip">次: PR-02 DMAメモリ</span></div>
       </div>
       <aside class="done-card" aria-labelledby="done-heading">
-        <h2 id="done-heading">マージした時点で、できること</h2>
+        <h2 id="done-heading">マージした時点でできること</h2>
         <ul>
-          <li>BAR0を解読してMMIOの物理アドレスを得る（I/O BAR・64-bit BARは明示的に拒否）</li>
+          <li>BAR0をデコードしてMMIOの物理アドレスを得る（I/O BAR・64-bit BARは明示的に拒否）</li>
           <li>ダイレクトマップに別名があるか・その属性を調べる</li>
-          <li>PCD/PWTを立てた新しい窓を作り、<code>STATUS</code>と<code>RAL0/RAH0</code>をvolatileで読む</li>
+          <li>PCD/PWTを立てた新しいマッピングを作り、<code>STATUS</code>と<code>RAL0/RAH0</code>をvolatileで読む</li>
         </ul>
         <div class="terminal"><span class="dim">$ cargo run   # 期待するログの形（値は例）</span>
 [PCI] 00:03.0 vendor=0x8086 device=0x100e class=0x02
@@ -47,20 +50,20 @@ NIC MAC: 52:54:00:12:34:56</div>
     <!-- ================= Stepper: the whole journey ================= -->
     <section class="pr-section" aria-labelledby="journey">
       <div class="eyebrow">THE JOURNEY OF ONE ADDRESS</div>
-      <h2 id="journey">9ステップで、「NICの物理アドレス」が「CPUが読める仮想アドレス」になるまで</h2>
+      <h2 id="journey">NICの物理アドレスがCPUの読める仮想アドレスになるまでの9ステップ</h2>
       <p class="sub">左が仮想アドレス空間（CPUの命令が使う番地）、右が物理アドレス空間（メモリバスに出る番地）。真ん中がその変換を担うCPUとページテーブル。</p>
 
       <div class="stepper" data-stepper>
         <ol class="step-list" aria-label="ステップ">
-          <li data-title="PCI configurationでNICを探す" data-detail="CPUはI/Oポート <code>0xCF8</code>（CONFIG_ADDRESS）に「bus/device/function/offset」を書き、<code>0xCFC</code>（CONFIG_DATA）から32bitを読む。<code>scan_pci_bus()</code>はこれを全BDFで繰り返し、class <code>0x02</code>（Network controller）を探す。ここはまだページテーブルと無関係：I/Oポートは<strong>別のアドレス空間</strong>。">PCIでNICを探す</li>
-          <li data-title="BAR0を読む" data-detail="configuration spaceのoffset <code>0x10</code>がBAR0。bit0=0ならメモリBAR、bit2..1が<code>00</code>なら32bit、<code>10</code>なら64bit（上位はBAR1）。下位4bitは属性なので <code>& 0xFFFF_FFF0</code> で落とすと物理アドレス。<code>memory_bar_address_type()</code> がここ。">BAR0を解読する</li>
+          <li data-title="PCI configurationでNICを探す" data-detail="CPUはI/Oポート <code>0xCF8</code>（CONFIG_ADDRESS）に「bus/device/function/offset」を書き、<code>0xCFC</code>（CONFIG_DATA）から32bitを読む。<code>scan_pci_bus()</code>はこれを全BDFで繰り返し、class <code>0x02</code>（Network controller）を探す。I/Oポートはメモリとは<strong>別のアドレス空間</strong>なので、ここはまだページテーブルと関係しない。">PCIでNICを探す</li>
+          <li data-title="BAR0を読む" data-detail="configuration spaceのoffset <code>0x10</code>がBAR0。bit0=0ならメモリBAR、bit2..1が<code>00</code>なら32bit、<code>10</code>なら64bit（上位はBAR1）。下位4bitは属性なので <code>& 0xFFFF_FFF0</code> で落とすと物理アドレス。<code>memory_bar_address_type()</code> がここ。">BAR0をデコードする</li>
           <li data-title="RAMとMMIOは同じ物理アドレス空間に並ぶ" data-detail="物理アドレス空間にはRAMだけでなく、デバイスのレジスタ（MMIO）も「番地」として置かれる。e1000の128 KiBのレジスタ群が<code>0xfebc_0000</code>から並ぶ（値はQEMUの例）。ここへのloadはRAMではなくNICに届く。だから<strong>読むだけで状態が変わるレジスタ</strong>（ICRなど）もある。">物理アドレス空間を見る</li>
-          <li data-title="CR3：ページテーブルの入口" data-detail="CPUは物理アドレスを直接は使わない。ロングモードでは全てのload/storeが仮想アドレス。変換表の根（L4テーブル）の<strong>物理</strong>アドレスはCR3に入っている。<code>Cr3::read()</code>で得たフレームに<code>physical_memory_offset</code>を足して、カーネルから読めるようにしているのが <code>active_level4_table()</code>。">CR3を読む</li>
+          <li data-title="CR3がL4テーブルを指す" data-detail="CPUは物理アドレスを直接は使わない。ロングモードでは全てのload/storeが仮想アドレス。最上位の変換表（L4テーブル）の<strong>物理</strong>アドレスはCR3に入っている。<code>Cr3::read()</code>で得たフレームに<code>physical_memory_offset</code>を足して、カーネルから読めるようにしているのが <code>active_level4_table()</code>。">CR3を読む</li>
           <li data-title="L4 → L3 → L2 → L1 のページウォーク" data-detail="仮想アドレスの bit47..39 がL4の添字、38..30がL3、29..21がL2、20..12がL1、11..0がページ内オフセット。各テーブルは512個×8バイト=4 KiBで、エントリが次のテーブルの物理アドレスを指す。TLBミス時にCPU（MMU）がハードウェアでこれを行い、<code>translate_addr()</code>はそれをソフトウェアで<strong>読むだけ</strong>で再現する。2 MiBページならL2で、1 GiBページならL3で止まる。">L4→L1をたどる</li>
-          <li data-title="ダイレクトマップ：物理メモリ全体への窓" data-detail="bootloaderの<code>map_physical_memory</code>機能で、<code>仮想 = 物理 + physical_memory_offset</code> という対応があらかじめ作られている。問題は、この窓がNICのMMIO番地まで届いているか。届いていれば、<code>offset + BAR0</code> が<strong>既に存在する別名（alias）</strong>になる。いまの<code>virt_to_phys(nic_direct_map_virt)</code>はこれを確かめている。">ダイレクトマップの別名</li>
-          <li data-title="PTEのフラグで「どう写されているか」を見る" data-detail="<code>look_up_mapping()</code>は最後のエントリのflagsを返す。注目はPWT(bit3)・PCD(bit4)・PAT(bit7、hugeならbit12)。この3bitでPAT表の添字が決まり、メモリ型（WB/WT/UC-/UC）が決まる。ダイレクトマップは通常のRAM用なのでWB（キャッシュする）の可能性が高い。<strong>MMIOをWBで読むと、古い値を読んだり書き込みが遅れたりし得る</strong>。">PTEフラグを確かめる</li>
-          <li data-title="キャッシュしない新しい窓を作る" data-detail="MMIO用に未使用の仮想アドレスを選び、<code>map_physical_page(virt, BAR0, PRESENT|WRITABLE|NO_CACHE|WRITE_THROUGH|NO_EXECUTE)</code>で128 KiB分（4 KiB×32ページ）つなぐ。物理フレームは<strong>割り当てない</strong>（既にNICが持っている番地だから）。frame allocatorは途中のテーブル作成にだけ使われる。">UCの窓を作る</li>
-          <li data-title="volatileでレジスタを読む" data-detail="<code>STATUS</code>（offset <code>0x0008</code>）でlinkと速度、<code>RAL0/RAH0</code>（<code>0x5400/0x5404</code>）でMACアドレス。コンパイラに読み書きを省略・統合させないため <code>read_volatile</code> を使う。volatileは「命令を消さない」約束で、DMAの同期（PR-02以降）までは保証しない。">STATUS・MACを読む</li>
+          <li data-title="ダイレクトマップに別名があるか" data-detail="bootloaderの<code>map_physical_memory</code>機能で、<code>仮想 = 物理 + physical_memory_offset</code> という対応があらかじめ作られている。確かめたいのは、この対応がNICのMMIO番地まで含んでいるかどうか。含んでいれば、<code>offset + BAR0</code> が<strong>既に存在する別名（alias）</strong>になる。いまの<code>virt_to_phys(nic_direct_map_virt)</code>はこれを確かめている。">ダイレクトマップの別名</li>
+          <li data-title="PTEのフラグでメモリ型を確かめる" data-detail="<code>look_up_mapping()</code>は最後のエントリのflagsを返す。注目はPWT(bit3)・PCD(bit4)・PAT(bit7、hugeならbit12)。この3bitでPAT表の添字が決まり、メモリ型（WB/WT/UC-/UC）が決まる。ダイレクトマップは通常のRAM用なのでWB（キャッシュする）の可能性が高い。<strong>MMIOをWBで読むと、古い値を読んだり書き込みが遅れたりし得る</strong>。">PTEフラグを確かめる</li>
+          <li data-title="キャッシュしない新しいマッピングを作る" data-detail="MMIO用に未使用の仮想アドレスを選び、<code>map_physical_page(virt, BAR0, PRESENT|WRITABLE|NO_CACHE|WRITE_THROUGH|NO_EXECUTE)</code>で128 KiB分（4 KiB×32ページ）をマップする。物理フレームは<strong>割り当てない</strong>（既にNICが持っている番地だから）。frame allocatorは途中のテーブル作成にだけ使われる。">UCでマップする</li>
+          <li data-title="volatileでレジスタを読む" data-detail="<code>STATUS</code>（offset <code>0x0008</code>）でlinkと速度、<code>RAL0/RAH0</code>（<code>0x5400/0x5404</code>）でMACアドレス。コンパイラに読み書きを省略・統合させないため <code>read_volatile</code> を使う。volatileが保証するのは読み書きの命令を省かないことで、DMAの同期（PR-02以降）までは保証しない。">STATUS・MACを読む</li>
         </ol>
         <div class="stage">
           <div class="stage-svg">
@@ -88,7 +91,7 @@ NIC MAC: 52:54:00:12:34:56</div>
               </g>
               <g class="mmio" data-on="8 9">
                 <rect x="36" y="178" width="178" height="44" rx="3" class="tint-cur"/>
-                <text x="44" y="197" class="svg-label">NIC MMIO 窓（新規）</text>
+                <text x="44" y="197" class="svg-label">NIC MMIO用（新規）</text>
                 <text x="44" y="213" class="svg-small">例 0x5000_0000_0000, UC</text>
               </g>
               <g class="phys" data-on="6 7">
@@ -221,7 +224,7 @@ NIC MAC: 52:54:00:12:34:56</div>
     <section class="pr-section" aria-labelledby="walk">
       <div class="eyebrow">TRY IT · PAGE WALK</div>
       <h2 id="walk">仮想アドレスを、4つの添字に分解する</h2>
-      <p class="sub">CPUがTLBミスのたびにやっていることを手で。<code>physical_memory_offset</code> と BAR0 は自分のログの値に置き換えられる。</p>
+      <p class="sub">CPUがTLBミスのたびに行う変換を手で計算する。<code>physical_memory_offset</code> と BAR0 は自分のログの値に置き換えられる。</p>
       <div class="tool">
         <div class="row">
           <label>physical_memory_offset <input type="text" id="w-offset" value="0x0000_0180_0000_0000" spellcheck="false"></label>
@@ -231,7 +234,7 @@ NIC MAC: 52:54:00:12:34:56</div>
           <label>仮想アドレス <input type="text" id="w-virt" value="" spellcheck="false" aria-describedby="w-out"></label>
           <button class="btn" type="button" data-preset="alias">offset + BAR0（別名候補）</button>
           <button class="btn" type="button" data-preset="heap">heap 0x4444_4444_0000</button>
-          <button class="btn" type="button" data-preset="mmio">新しい窓 0x5000_0000_0000</button>
+          <button class="btn" type="button" data-preset="mmio">MMIO用 0x5000_0000_0000</button>
         </div>
         <div id="w-bits" class="bitrow" aria-hidden="true"></div>
         <div id="w-out" class="out" aria-live="polite"></div>
@@ -268,13 +271,13 @@ NIC MAC: 52:54:00:12:34:56</div>
         </div>
         <div class="row">
           <button class="btn" type="button" data-pte="0x0000_0000_0012_3003" data-huge="0">通常のRAMページ</button>
-          <button class="btn" type="button" data-pte="0x8000_0000_febc_001b" data-huge="0">MMIO窓（目標）</button>
+          <button class="btn" type="button" data-pte="0x8000_0000_febc_001b" data-huge="0">MMIO用（目標）</button>
           <button class="btn" type="button" data-pte="0x0000_0000_fea0_00e3" data-huge="1">2MiBのdirect map例</button>
         </div>
         <div id="p-bits" class="bitrow" aria-hidden="true"></div>
         <div id="p-out" class="out" aria-live="polite"></div>
       </div>
-      <div class="warn"><strong>別名と属性の衝突。</strong> 同じ物理番地をWBとUCの2通りで写すと、Intel SDMはメモリ型の不一致として避けるよう求めている。実際の結果はMTRRとの組み合わせ（MMIO穴がMTRRでUCならWB+UC→UC）で決まるが、それに頼らずPTEで明示するのがこのPRの方針。direct mapの別名がある場合は「触らない」と決めてコメントに残すのが最小。</div>
+      <div class="warn"><strong>別名と属性の衝突。</strong> 同じ物理番地をWBとUCの2通りでマップすると、Intel SDMはメモリ型の不一致として避けるよう求めている。実際の結果はMTRRとの組み合わせ（MMIO穴がMTRRでUCならWB+UC→UC）で決まるが、それに頼らずPTEで明示するのがこのPRの方針。direct mapの別名がある場合は「触らない」と決めてコメントに残すのが最小限の対応。</div>
     </section>
 
     <!-- ================= Registers ================= -->
@@ -320,22 +323,22 @@ NIC MAC: 52:54:00:12:34:56</div>
     <section class="pr-section" aria-labelledby="hints">
       <div class="eyebrow">YOUR TURN · HINTS</div>
       <h2 id="hints">実装のヒント（必要なところだけ開く）</h2>
-      <p class="sub">いまの <code>feature/nic</code> は「別名があるか・その属性は」を確かめるところまで来ている。残りは窓を作って読むだけ。</p>
+      <p class="sub">いまの <code>feature/nic</code> は「別名があるか・その属性は」を確かめるところまで来ている。残りはUCのマッピングを作ってレジスタを読むことだけ。</p>
 
       <ul class="files card">
-        <li><code>src/arch/x86_64/pci.rs</code><span>BAR0解読は済み。64bit BARなら <code>read_bar1()</code>（offset <code>0x14</code>）で上位32bitを足す <span class="badge edit">任意</span></span></li>
-        <li><code>src/memory/page_mapper.rs</code><span><code>map_physical_page</code>・<code>look_up_mapping</code>は済み。複数ページ分を写すループをどこに置くか決める <span class="badge edit">変更</span></span></li>
-        <li><code>src/drivers/e1000.rs</code><span>MMIOの窓（base仮想アドレス）を持つ型、<code>read_reg(offset)</code>、<code>mac_address()</code> <span class="badge new">新規候補</span></span></li>
-        <li><code>src/main.rs</code><span>NIC探索 → 窓作成 → MAC表示の呼び出しだけに縮める <span class="badge edit">変更</span></span></li>
+        <li><code>src/arch/x86_64/pci.rs</code><span>BAR0のデコードは済み。64bit BARなら <code>read_bar1()</code>（offset <code>0x14</code>）で上位32bitを足す <span class="badge edit">任意</span></span></li>
+        <li><code>src/memory/page_mapper.rs</code><span><code>map_physical_page</code>・<code>look_up_mapping</code>は済み。複数ページ分をマップするループをどこに置くか決める <span class="badge edit">変更</span></span></li>
+        <li><code>src/drivers/e1000.rs</code><span>MMIO領域のbase仮想アドレスを持つ型、<code>read_reg(offset)</code>、<code>mac_address()</code> <span class="badge new">新規候補</span></span></li>
+        <li><code>src/main.rs</code><span>NIC探索 → MMIOのマップ → MAC表示の呼び出しだけに縮める <span class="badge edit">変更</span></span></li>
       </ul>
 
-      <details class="hint"><summary>どの仮想アドレスに写す？ <span class="lv">ヒント1</span></summary><div>
-        <p>条件は3つ：(1) canonical（bit63..48がbit47の複製）、(2) 既存のmappingと重ならない（heap・direct map・kernel）、(3) 4 KiB境界。heapと同じように「この範囲はMMIO用」と定数で決めるのが最小。<code>map_to</code> は既にPRESENTなページに対して <code>PageAlreadyMapped</code> を返すので、それを捕まえてログに出すと重なりに気づける。</p>
+      <details class="hint"><summary>どの仮想アドレスにマップする？ <span class="lv">ヒント1</span></summary><div>
+        <p>条件は3つ：(1) canonical（bit63..48がbit47の複製）、(2) 既存のmappingと重ならない（heap・direct map・kernel）、(3) 4 KiB境界。heapと同じように「この範囲はMMIO用」と定数で決めるのが最も簡単。<code>map_to</code> は既にPRESENTなページに対して <code>PageAlreadyMapped</code> を返すので、それを捕まえてログに出すと重なりに気づける。</p>
       </div></details>
       <details class="hint"><summary>どのflagsを立てる？ <span class="lv">ヒント2</span></summary><div>
         <p><code>PRESENT | WRITABLE</code>（レジスタに書くため）＋<code>NO_CACHE</code>（PCD）＋<code>WRITE_THROUGH</code>（PWT）で、既定のPAT表なら添字3 = UC。コードは実行しないので <code>NO_EXECUTE</code> も（EFERのNXEが有効か要確認。無効だとbit63は予約ビット扱いでpage faultになる）。上のPTEデコーダで確かめられる。</p>
       </div></details>
-      <details class="hint"><summary>何ページ写す？ <span class="lv">ヒント3</span></summary><div>
+      <details class="hint"><summary>何ページマップする？ <span class="lv">ヒント3</span></summary><div>
         <p>e1000のレジスタ領域は128 KiB = 4 KiB × 32ページ。サイズはBARに全1を書いて読み戻すと分かる（BAR sizing）が、このPRでは仕様書の値を定数にしてよい。PR-03以降で使うTDT（0x3818）・RAL0（0x5400）まで届くかを確認する。</p>
       </div></details>
       <details class="hint"><summary>レジスタ読み出しの形（疑似コード） <span class="lv">ヒント4</span></summary><div>
@@ -368,8 +371,8 @@ fn read_reg(base: u64, offset: usize) -> u32 {
         <div class="card"><h3>説明してみる</h3><ul>
           <li>CR3に入っているのは仮想アドレス？物理アドレス？なぜ？</li>
           <li>同じページの <code>virt_to_phys</code> と <code>look_up_mapping</code> の違いは？</li>
-          <li>MMIOをWBで写すと、STATUSを2回読んだとき何が起こり得る？</li>
-          <li>NICの窓のためにframe allocatorが呼ばれることはある？それは何のため？</li>
+          <li>MMIOをWBでマップすると、STATUSを2回読んだとき何が起こり得る？</li>
+          <li>NICのMMIOをマップするとき、frame allocatorが呼ばれることはある？それは何のため？</li>
         </ul></div>
         <div class="card"><h3>このPRでやらないこと</h3><ul>
           <li>NICのリセット・送受信（PR-03以降）</li>
@@ -448,7 +451,7 @@ fn read_reg(base: u64, offset: usize) -> u32 {
           { hi: 1, lo: 1, name: 'reserved' },
           { hi: 0, lo: 0, name: 'I/O space', cls: 'f-mmio' },
         ]);
-        out($('b-out'), dl([['種類', 'I/O BAR（ポート番号）'], ['ポート', hex(v & 0xffff_fffcn, 4)], ['このPRでは', '<span class="err">MMIOとして写さない → MemoryBarError::NotMemoryBar</span>']]));
+        out($('b-out'), dl([['種類', 'I/O BAR（ポート番号）'], ['ポート', hex(v & 0xffff_fffcn, 4)], ['このPRでは', '<span class="err">MMIOとしてマップしない →MemoryBarError::NotMemoryBar</span>']]));
         return;
       }
       bitRow($('b-bits'), v, [

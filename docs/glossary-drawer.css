@@ -1,0 +1,96 @@
+/*
+ * Glossary side drawer and highlighted terms (glossary-drawer.js).
+ * Works on pages styled by roadmap.css and on boot-and-bus.html, which has
+ * its own palette: every colour falls back from roadmap.css names to the
+ * datasheet's names (--surface, --accent, --ink-muted) to a fixed value.
+ */
+:root {
+  --gl-w: min(400px, 92vw);
+  --gl-paper: var(--paper, var(--surface, #fff));
+  --gl-ink: var(--ink, #192539);
+  --gl-muted: var(--muted, var(--ink-muted, #59687c));
+  --gl-line: var(--line, #dce2ec);
+  --gl-accent: var(--blue, var(--accent, #505ed5));
+  --gl-tint: var(--tint, #eef0ff);
+}
+
+/* ------------------------------------------------ highlighted terms */
+.gl-term {
+  font: inherit; color: inherit; background: none; border: 0; padding: 0; margin: 0;
+  line-height: inherit; letter-spacing: inherit; text-align: inherit;
+  border-bottom: 1.5px dotted var(--gl-accent); border-radius: 0; cursor: pointer;
+}
+.gl-term:hover { color: var(--gl-accent); background: var(--gl-tint); }
+.gl-term:focus-visible { outline: 2px solid var(--gl-accent); outline-offset: 2px; }
+
+/* ------------------------------------------------------- edge tab */
+.gl-tab {
+  position: fixed; right: 0; top: 50%; transform: translateY(-50%); z-index: 40;
+  writing-mode: vertical-rl; letter-spacing: .2em; font-size: 13px; font-weight: 700;
+  padding: 14px 7px; border: 1px solid var(--gl-line); border-right: 0;
+  border-radius: 8px 0 0 8px; background: var(--gl-paper); color: var(--gl-accent);
+  box-shadow: -3px 3px 12px #19253914; cursor: pointer;
+}
+.gl-tab:hover { background: var(--gl-tint); }
+.gl-open .gl-tab { display: none; }
+
+/* --------------------------------------------------------- drawer */
+.gl-drawer {
+  position: fixed; top: 0; right: 0; bottom: 0; width: var(--gl-w); z-index: 50;
+  display: flex; flex-direction: column;
+  background: var(--gl-paper); color: var(--gl-ink); border-left: 1px solid var(--gl-line);
+  box-shadow: -12px 0 32px #1925391f;
+  transform: translateX(100%); visibility: hidden;
+  transition: transform .22s ease, visibility 0s linear .22s;
+}
+.gl-open .gl-drawer { transform: none; visibility: visible; transition: transform .22s ease; }
+/* Wide screens: push the page left so text and glossary sit side by side. */
+@media (min-width: 1100px) {
+  body { transition: margin-right .22s ease; }
+  .gl-open body { margin-right: var(--gl-w); }
+  .gl-drawer { box-shadow: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .gl-drawer, .gl-open .gl-drawer, body { transition: none !important; }
+}
+
+.gl-head { display: flex; align-items: center; gap: 10px; padding: 14px 16px 10px; border-bottom: 1px solid var(--gl-line); }
+.gl-title { display: flex; align-items: baseline; gap: 8px; flex: 1; }
+.gl-title strong { font-size: 16px; }
+.gl-sub { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 11px; letter-spacing: .11em; color: var(--gl-muted); }
+.gl-count { font-size: 12px; color: var(--gl-muted); white-space: nowrap; }
+.gl-close {
+  width: 32px; height: 32px; border: 1px solid var(--gl-line); border-radius: 6px;
+  background: var(--gl-paper); color: var(--gl-muted); font-size: 18px; line-height: 1; cursor: pointer;
+}
+.gl-close:hover { color: var(--gl-accent); border-color: var(--gl-accent); }
+
+.gl-tools { display: grid; gap: 8px; padding: 10px 16px 12px; border-bottom: 1px solid var(--gl-line); }
+.gl-tools input, .gl-tools select {
+  font: inherit; font-size: 14px; width: 100%; padding: 7px 10px;
+  border: 1px solid var(--gl-line); border-radius: 6px; background: var(--gl-paper); color: var(--gl-ink);
+}
+.gl-tools input:focus-visible, .gl-tools select:focus-visible { outline: 2px solid var(--gl-accent); outline-offset: 1px; }
+
+.gl-list { flex: 1; overflow-y: auto; overscroll-behavior: contain; padding: 6px 8px 24px; position: relative; }
+.gl-item { border-bottom: 1px solid var(--gl-line); border-radius: 6px; }
+.gl-item > summary {
+  list-style: none; display: flex; justify-content: space-between; align-items: start; gap: 8px;
+  padding: 8px 8px; cursor: pointer; border-radius: 6px;
+}
+.gl-item > summary::-webkit-details-marker { display: none; }
+.gl-item > summary:hover { background: var(--gl-tint); }
+.gl-item > summary:focus-visible { outline: 2px solid var(--gl-accent); outline-offset: -2px; }
+.gl-names { display: grid; min-width: 0; }
+.gl-en { font-weight: 700; font-size: 14px; line-height: 1.4; }
+.gl-ja { font-size: 13px; color: var(--gl-muted); line-height: 1.5; }
+.gl-cat { flex: none; font-size: 11px; color: var(--gl-muted); border: 1px solid var(--gl-line); border-radius: 4px; padding: 0 5px; margin-top: 2px; white-space: nowrap; }
+.gl-item[open] > summary .gl-en { color: var(--gl-accent); }
+.gl-desc, .gl-desc-en { margin: 0 8px 8px; font-size: 13px; line-height: 1.7; }
+.gl-desc-en { color: var(--gl-muted); font-size: 12.5px; }
+.gl-pr { display: inline-block; margin: 0 8px 10px; font-size: 12.5px; color: var(--gl-accent); }
+.gl-empty { color: var(--gl-muted); font-size: 13px; padding: 12px 8px; margin: 0; }
+.gl-flash { animation: gl-flash 1.4s ease; }
+@keyframes gl-flash { 0%, 40% { background: var(--gl-tint); box-shadow: inset 3px 0 0 var(--gl-accent); } 100% { background: transparent; box-shadow: none; } }
+
+@media print { .gl-tab, .gl-drawer { display: none; } .gl-term { border: 0; } }
