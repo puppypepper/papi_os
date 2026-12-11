@@ -22,17 +22,28 @@ window.GLOSSARY_CATEGORIES = {
   tool: 'ツール・検証',
 };
 
+// PRs that have an explainer page. Other PR tags link to pr-roadmap.html.
+// Shared by the top-page glossary (glossary.js) and the side drawer
+// (glossary-drawer.js), so a new page only needs one entry here.
+window.GLOSSARY_PAGES = {
+  'PR-01': 'pr-01-nic-mmio.html',
+  'PR-02': 'pr-02-dma-memory.html',
+  'PR-03': 'pr-03-tx.html',
+  'PR-04': 'pr-04-rx.html',
+  'PR-05': 'pr-05-nic-irq.html',
+};
+
 window.GLOSSARY = [
   // ---------------- CPU / x86 ----------------
   ['Long mode', 'ロングモード', 'cpu', 'x86_64の64bit動作モード。ページングが必須で、全てのメモリアクセスが仮想アドレスになる。', 'The 64-bit operating mode of x86_64; paging is mandatory and every memory access uses virtual addresses.', ''],
   ['Ring 0 / Ring 3', '特権レベル0 / 3', 'cpu', 'CPUの特権レベル。カーネルはring 0、ユーザーアプリはring 3で動き、ring 3は特権命令やカーネルページに触れない。', 'CPU privilege levels: the kernel runs in ring 0 and user code in ring 3, which cannot execute privileged instructions or touch supervisor pages.', ''],
-  ['Control register (CR0–CR4)', '制御レジスタ', 'cpu', 'CPUの動作モードを決めるレジスタ群。CR0はページング有効化、CR2はpage faultのアドレス、CR3はページテーブルの根、CR4は拡張機能。', 'Registers that configure the CPU: CR0 enables paging, CR2 holds the faulting address, CR3 the page-table root, CR4 feature bits.', 'PR-01'],
+  ['Control register (CR0–CR4)', '制御レジスタ', 'cpu', 'CPUの動作モードを決めるレジスタ群。CR0はページング有効化、CR2はpage faultのアドレス、CR3はL4ページテーブルの物理アドレス、CR4は拡張機能。', 'Registers that configure the CPU: CR0 enables paging, CR2 holds the faulting address, CR3 the page-table root, CR4 feature bits.', 'PR-01'],
   ['CR3', 'CR3レジスタ', 'cpu', '現在のアドレス空間のL4ページテーブルの物理アドレス（とPCID/フラグ）を持つ。書き換えるとアドレス空間が切り替わり、TLBも（基本的に）捨てられる。', 'Holds the physical address of the current L4 page table; writing it switches address spaces and flushes non-global TLB entries.', 'PR-01'],
   ['MSR (Model-Specific Register)', 'モデル固有レジスタ', 'cpu', 'rdmsr/wrmsrで読み書きする設定レジスタ。EFER・PAT・APIC baseなどがある。', 'Configuration registers accessed with rdmsr/wrmsr, such as EFER, IA32_PAT and the APIC base.', 'PR-01'],
   ['EFER', 'EFER（拡張機能有効化レジスタ）', 'cpu', 'ロングモード有効化（LME）やNXビット有効化（NXE）を持つMSR。NXEが0だとPTEのbit63は予約ビット扱いになる。', 'MSR that enables long mode (LME) and the no-execute bit (NXE); with NXE clear, PTE bit 63 is reserved.', 'PR-01'],
   ['Canonical address', '正規形アドレス', 'cpu', '48bit仮想アドレスでは bit63..48 が bit47 のコピーでなければならない。違反するとアクセスで#GP、x86_64 crateの VirtAddr::new はpanicする。', 'With 48-bit addressing, bits 63..48 must copy bit 47; otherwise accesses raise #GP and VirtAddr::new panics.', 'PR-01'],
   ['Port I/O', 'ポートI/O', 'cpu', 'in/out命令で使う、メモリとは別の16bitアドレス空間。PCI configuration（0xCF8/0xCFC）やシリアル、PICが使う。', 'A separate 16-bit address space accessed with in/out instructions, used by PCI config (0xCF8/0xCFC), UART and the PIC.', 'PR-01'],
-  ['MMIO (Memory-Mapped I/O)', 'メモリマップドI/O', 'cpu', 'デバイスのレジスタを物理アドレス空間に配置し、通常のload/storeで操作する方式。読むだけで状態が変わるレジスタもあるため、キャッシュしない属性で写す。', 'Device registers placed in the physical address space and accessed with ordinary loads/stores; mapped uncached because reads can have side effects.', 'PR-01'],
+  ['MMIO (Memory-Mapped I/O)', 'メモリマップドI/O', 'cpu', 'デバイスのレジスタを物理アドレス空間に配置し、通常のload/storeで操作する方式。読むだけで状態が変わるレジスタもあるため、キャッシュしない属性でマップする。', 'Device registers placed in the physical address space and accessed with ordinary loads/stores; mapped uncached because reads can have side effects.', 'PR-01'],
   ['Cache line', 'キャッシュライン', 'cpu', 'CPUキャッシュの管理単位（x86では64バイト）。DMAバッファやdescriptorの配置を考えるときの粒度。', 'The unit of CPU caching (64 bytes on x86); relevant when laying out DMA buffers and descriptors.', 'PR-02'],
   ['Memory type (WB/WT/UC/WC)', 'メモリ型', 'cpu', 'アクセスをキャッシュするかを決める属性。WB=通常RAM、UC=キャッシュしない（MMIO）、WT=書き込みは即反映、WC=書き込み結合（フレームバッファ）。', 'Caching policy of a memory access: WB for RAM, UC for MMIO, WT write-through, WC write-combining for framebuffers.', 'PR-01'],
   ['PAT (Page Attribute Table)', 'ページ属性テーブル', 'cpu', 'PTEのPAT/PCD/PWTの3bitを添字にしてメモリ型を引くMSRの表。電源投入時は WB, WT, UC-, UC の繰り返し。', 'An MSR table indexed by the PTE PAT/PCD/PWT bits to select the memory type; defaults to WB, WT, UC-, UC repeated.', 'PR-01'],
@@ -50,18 +61,18 @@ window.GLOSSARY = [
   ['Address space', 'アドレス空間', 'mem', 'ある時点で有効な仮想→物理の対応の全体。CR3が1つのアドレス空間を表す。', 'The full set of virtual→physical mappings in effect; one CR3 value denotes one address space.', 'PR-01'],
   ['Paging', 'ページング', 'mem', 'アドレス空間を固定サイズのページに分けて、ページ単位で物理フレームへ対応づける仕組み。', 'Dividing the address space into fixed-size pages, each mapped to a physical frame.', 'PR-01'],
   ['Page', 'ページ', 'mem', '仮想アドレス空間側の単位（4 KiB / 2 MiB / 1 GiB）。', 'A unit of virtual address space: 4 KiB, 2 MiB or 1 GiB.', 'PR-01'],
-  ['Frame (page frame)', 'フレーム（ページフレーム）', 'mem', '物理メモリ側の同じ大きさの単位。ページはフレームに写される。', 'The equally sized unit of physical memory that a page maps to.', 'PR-01'],
+  ['Frame (page frame)', 'フレーム（ページフレーム）', 'mem', '物理メモリ側の同じ大きさの単位。ページはフレームにマップされる。', 'The equally sized unit of physical memory that a page maps to.', 'PR-01'],
   ['Page table', 'ページテーブル', 'mem', '512個の8バイトエントリからなる4 KiBの表。各エントリが次の表かフレームを指す。', 'A 4 KiB table of 512 eight-byte entries, each pointing to the next table or to a frame.', 'PR-01'],
   ['Page table entry (PTE)', 'ページテーブルエントリ', 'mem', 'ページテーブルの1要素。物理アドレスとフラグ（P, R/W, U/S, PWT, PCD, A, D, PS/PAT, G, NX）を持つ。', 'One page-table element: a physical address plus flags (P, R/W, U/S, PWT, PCD, A, D, PS/PAT, G, NX).', 'PR-01'],
   ['4-level paging (L4/L3/L2/L1)', '4段ページング', 'mem', '仮想アドレスを9bit×4の添字と12bitのオフセットに分け、L4(PML4)→L3(PDPT)→L2(PD)→L1(PT)の順にたどる方式。', 'Splits a virtual address into four 9-bit indices and a 12-bit offset, walking L4 (PML4) → L3 (PDPT) → L2 (PD) → L1 (PT).', 'PR-01'],
-  ['Page walk', 'ページウォーク', 'mem', 'ページテーブルを根から順にたどって物理アドレスを求めること。TLBミス時にMMUがハードウェアで行う。', 'Walking the page tables from the root to find the physical address; done in hardware by the MMU on a TLB miss.', 'PR-01'],
+  ['Page walk', 'ページウォーク', 'mem', 'ページテーブルをL4から順にたどって物理アドレスを求めること。TLBミス時にMMUがハードウェアで行う。', 'Walking the page tables from the root to find the physical address; done in hardware by the MMU on a TLB miss.', 'PR-01'],
   ['Huge page (2 MiB / 1 GiB)', '巨大ページ', 'mem', 'L2またはL3のエントリでPS=1にすると、そこでウォークが終わり大きなページになる。TLBを節約できる。', 'Setting PS=1 in an L2 or L3 entry ends the walk there, mapping a 2 MiB or 1 GiB page and saving TLB entries.', 'PR-01'],
   ['MMU', 'メモリ管理ユニット', 'mem', 'CPU内でアドレス変換と保護チェックを行うハードウェア。', 'CPU hardware that translates addresses and enforces page protections.', 'PR-01'],
   ['TLB', 'TLB（変換索引バッファ）', 'mem', '最近の仮想→物理変換のキャッシュ。ページテーブルを変更したら invlpg などで古いエントリを捨てる。', 'A cache of recent translations; after changing page tables, stale entries must be flushed (e.g. invlpg).', 'PR-01'],
   ['Page fault (#PF)', 'ページフォルト', 'mem', '変換できない、または権限違反のアクセスで発生する例外。CR2に原因アドレスが入る。', 'Exception raised on an untranslatable or forbidden access; CR2 holds the faulting address.', ''],
-  ['Direct map (physical memory offset)', 'ダイレクトマップ（物理メモリオフセット）', 'mem', '物理メモリ全体を「仮想 = 物理 + offset」で写した窓。bootloaderの map_physical_memory 機能が作る。', 'A window mapping all physical memory at virt = phys + offset, created by the bootloader\'s map_physical_memory feature.', 'PR-01'],
-  ['Identity mapping', '恒等写像', 'mem', '仮想アドレス = 物理アドレス となる写し方。起動直後やDMA実験で使うことがある。', 'A mapping where virtual address equals physical address.', ''],
-  ['Aliasing (memory)', '別名（エイリアス）', 'mem', '同じ物理番地を複数の仮想アドレスから写すこと。メモリ型が食い違うと未定義な振る舞いの原因になる。', 'Mapping one physical address at several virtual addresses; conflicting memory types cause undefined behavior.', 'PR-01'],
+  ['Direct map (physical memory offset)', 'ダイレクトマップ（物理メモリオフセット）', 'mem', '物理メモリ全体を「仮想 = 物理 + offset」の対応でマップした仮想アドレス範囲。bootloaderの map_physical_memory 機能が作る。', 'A virtual range mapping all physical memory at virt = phys + offset, created by the bootloader\'s map_physical_memory feature.', 'PR-01'],
+  ['Identity mapping', '恒等写像', 'mem', '仮想アドレス = 物理アドレス となるマッピング。起動直後やDMA実験で使うことがある。', 'A mapping where virtual address equals physical address.', ''],
+  ['Aliasing (memory)', '別名（エイリアス）', 'mem', '同じ物理番地を複数の仮想アドレスにマップすること。メモリ型が食い違うと未定義な振る舞いの原因になる。', 'Mapping one physical address at several virtual addresses; conflicting memory types cause undefined behavior.', 'PR-01'],
   ['Frame allocator', 'フレームアロケータ', 'mem', '空いている物理フレームを渡す仕組み。papi_osの BootInfoFrameAllocator はUsable領域を先頭から順に返すbump方式。', 'Hands out free physical frames; papi_os\'s BootInfoFrameAllocator is a bump allocator over Usable regions.', 'PR-02'],
   ['Memory map (BIOS/E820)', 'メモリマップ', 'mem', 'どの物理範囲がRAM（Usable）・予約・ACPIなどかを示す一覧。bootloaderが BootInfo で渡す。', 'List of physical ranges and their kind (usable, reserved, ACPI…), passed by the bootloader in BootInfo.', 'PR-02'],
   ['Heap allocator', 'ヒープアロケータ', 'mem', 'Box/Vecが使う可変長の領域を管理する仕組み。仮想的に連続した領域を返すが、物理的な連続は保証しない。', 'Manages variable-size allocations for Box/Vec; returns virtually contiguous memory with no physical contiguity guarantee.', 'PR-02'],
@@ -71,10 +82,10 @@ window.GLOSSARY = [
 
   // ---------------- PCI / DMA ----------------
   ['PCI', 'PCI', 'bus', 'デバイスを接続し、configuration spaceで発見・設定するバスの規格。PCIeもソフトウェアからは同じモデルに見える。', 'A bus standard where devices are discovered and configured through configuration space; PCIe keeps the same software model.', 'PR-01'],
-  ['BDF (Bus/Device/Function)', 'バス/デバイス/ファンクション', 'bus', 'PCIデバイスの住所。00:03.0 のように書く。bus 0–255、device 0–31、function 0–7。', 'The address of a PCI function, written like 00:03.0: bus 0–255, device 0–31, function 0–7.', 'PR-01'],
+  ['BDF (Bus/Device/Function)', 'バス/デバイス/ファンクション', 'bus', 'PCIデバイスの位置を表す番号。00:03.0 のように書く。bus 0–255、device 0–31、function 0–7。', 'The address of a PCI function, written like 00:03.0: bus 0–255, device 0–31, function 0–7.', 'PR-01'],
   ['Configuration space', 'コンフィギュレーション空間', 'bus', '各PCIファンクションが持つ256バイト（PCIeは4 KiB）の設定領域。vendor/device ID、class、BAR、Command、Interrupt Lineなど。', 'A 256-byte (4 KiB on PCIe) register area per function: IDs, class, BARs, Command, Interrupt Line…', 'PR-01'],
   ['CONFIG_ADDRESS / CONFIG_DATA (0xCF8/0xCFC)', 'コンフィグアドレス/データポート', 'bus', 'レガシーなPCI configアクセス方式。0xCF8にBDFとoffsetを書き、0xCFCで32bitを読み書きする。', 'Legacy PCI config mechanism: write BDF+offset to port 0xCF8, then read/write 32 bits at 0xCFC.', 'PR-01'],
-  ['ECAM', 'ECAM（拡張コンフィグアクセス）', 'bus', 'PCIeのconfiguration spaceをMMIOに写す方式。ACPIのMCFG表で場所が分かる。', 'PCIe mechanism mapping configuration space into MMIO; its base comes from the ACPI MCFG table.', ''],
+  ['ECAM', 'ECAM（拡張コンフィグアクセス）', 'bus', 'PCIeのconfiguration spaceをMMIO領域にマップする方式。ACPIのMCFG表で場所が分かる。', 'PCIe mechanism mapping configuration space into MMIO; its base comes from the ACPI MCFG table.', ''],
   ['Vendor ID / Device ID', 'ベンダID / デバイスID', 'bus', 'デバイスの製造元と型番を表す16bit値。e1000(82540EM)は 0x8086 / 0x100E。0xFFFFは「何もない」。', '16-bit maker and model numbers; e1000 (82540EM) is 0x8086/0x100E, and 0xFFFF means no device.', 'PR-01'],
   ['Class code', 'クラスコード', 'bus', 'デバイスの種類。base class 0x02 がネットワークコントローラ、subclass 0x00 がEthernet。', 'Device category: base class 0x02 is a network controller, subclass 0x00 Ethernet.', 'PR-01'],
   ['BAR (Base Address Register)', 'ベースアドレスレジスタ', 'bus', 'デバイスの資源（MMIOまたはI/Oポート）の位置と属性を示すconfigレジスタ。下位ビットは属性、残りがアドレス。', 'Config register describing where a device resource (MMIO or I/O ports) lives; low bits are attributes, the rest the address.', 'PR-01'],
@@ -94,7 +105,7 @@ window.GLOSSARY = [
   ['e1000 / 82540EM', 'e1000 / 82540EM', 'nic', 'IntelのギガビットEthernetコントローラ。QEMUが模倣する代表的なNICで、仕様書が公開されている。', 'Intel gigabit Ethernet controller widely emulated by QEMU, with a public developer manual.', 'PR-01'],
   ['virtio-net', 'virtio-net', 'nic', '仮想化向けに設計された準仮想化NIC。virtqueueでデータをやり取りする。', 'A paravirtualized NIC designed for VMs, exchanging data through virtqueues.', ''],
   ['Device driver', 'デバイスドライバ', 'nic', 'デバイスのレジスタやDMAを扱い、上位に抽象化されたAPIを提供するコード。', 'Code that operates a device\'s registers and DMA and offers an abstract API upward.', 'PR-01'],
-  ['Register (device)', 'デバイスレジスタ', 'nic', 'MMIOやポートで読み書きするデバイスの制御・状態の窓口。', 'Control and status locations of a device, accessed through MMIO or ports.', 'PR-01'],
+  ['Register (device)', 'デバイスレジスタ', 'nic', 'デバイスを制御し、状態を読むためのレジスタ。MMIOやポートで読み書きする。', 'Control and status locations of a device, accessed through MMIO or ports.', 'PR-01'],
   ['volatile access', 'volatileアクセス', 'nic', 'コンパイラに読み書きの省略・統合・複製を禁じるアクセス。MMIOに必須だが、CPU/デバイス間の順序までは保証しない。', 'An access the compiler may not elide, merge or duplicate; required for MMIO but not an ordering guarantee.', 'PR-01'],
   ['Read-to-clear', '読み出しでクリア', 'nic', '読むと値が0に戻るレジスタ。e1000のICRなど。デバッグで余計に読むと情報が消える。', 'A register cleared by reading, such as e1000 ICR; stray debug reads lose information.', 'PR-05'],
   ['MAC address', 'MACアドレス', 'nic', 'Ethernetの48bitの機器アドレス。QEMUの既定は 52:54:00:12:34:56。', 'The 48-bit Ethernet hardware address; QEMU\'s default is 52:54:00:12:34:56.', 'PR-01'],
@@ -155,7 +166,7 @@ window.GLOSSARY = [
   // ---------------- IP / ICMP ----------------
   ['IPv4', 'IPv4', 'l3', '32bitアドレスで経路をまたいでパケットを届けるネットワーク層プロトコル（RFC 791）。', 'Network-layer protocol delivering packets across networks with 32-bit addresses (RFC 791).', 'PR-08'],
   ['IPv6', 'IPv6', 'l3', '128bitアドレスのIP。ARPの代わりにNDPを使う。', 'IP with 128-bit addresses; uses NDP instead of ARP.', ''],
-  ['IP address', 'IPアドレス', 'l3', 'ネットワーク上のインターフェースの論理的な住所。QEMU user networkingではゲスト 10.0.2.15、ゲートウェイ 10.0.2.2。', 'Logical address of an interface; in QEMU user networking the guest is 10.0.2.15, gateway 10.0.2.2.', 'PR-07'],
+  ['IP address', 'IPアドレス', 'l3', 'ネットワーク上のインターフェースに付ける論理的なアドレス。QEMU user networkingではゲスト 10.0.2.15、ゲートウェイ 10.0.2.2。', 'Logical address of an interface; in QEMU user networking the guest is 10.0.2.15, gateway 10.0.2.2.', 'PR-07'],
   ['Subnet mask / prefix', 'サブネットマスク / プレフィックス', 'l3', 'IPアドレスのうちネットワーク部の長さ。10.0.2.0/24 なら上位24bit。', 'Length of the network part of an address, e.g. /24 for 10.0.2.0/24.', 'PR-08'],
   ['Default gateway', 'デフォルトゲートウェイ', 'l3', '同じサブネットに無い宛先を送る先のルータ。ARPで調べるのはこのルータのMAC。', 'The router used for off-subnet destinations; ARP resolves the router\'s MAC, not the final host\'s.', 'PR-08'],
   ['Routing table', 'ルーティングテーブル', 'l3', '宛先プレフィックスごとに次の送り先を決める表。最長一致で選ぶ。', 'Table choosing the next hop per destination prefix by longest match.', 'PR-08'],
@@ -223,9 +234,9 @@ window.GLOSSARY = [
   ['Atomic', 'アトミック操作', 'rt', '途中で割り込まれない読み書き。AtomicBool、AtomicU64など。', 'Indivisible memory operations: AtomicBool, AtomicU64…', 'PR-05'],
   ['Future', 'Future', 'rt', 'いつか完了する計算。pollされるとReady(値)かPendingを返す。', 'A computation that completes later; poll returns Ready(value) or Pending.', 'PR-05'],
   ['poll / Ready / Pending', 'poll / Ready / Pending', 'rt', 'Futureを1歩進める呼び出しと、その結果。Pendingを返すときは起こしてもらう手段（Waker）を登録する。', 'Advancing a Future one step and its outcomes; returning Pending requires registering a Waker.', 'PR-05'],
-  ['Waker', 'Waker', 'rt', '「このタスクをもう一度pollして」とexecutorに伝える取っ手。割り込みハンドラから呼べる。', 'A handle that tells the executor to poll a task again; callable from interrupt handlers.', 'PR-05'],
+  ['Waker', 'Waker', 'rt', '「このタスクをもう一度pollして」とexecutorに伝えるためのハンドル。割り込みハンドラから呼べる。', 'A handle that tells the executor to poll a task again; callable from interrupt handlers.', 'PR-05'],
   ['Executor', 'エグゼキュータ', 'rt', 'タスク（Future）を保持し、起こされたものをpollする実行器。papi_osでは BTreeMapExecutor。', 'Holds tasks and polls the woken ones; papi_os uses BTreeMapExecutor.', 'PR-05'],
-  ['Lost wakeup', '起床の取りこぼし', 'rt', '状態確認とWaker登録の隙間に通知が来て、誰も起きないバグ。登録してから再確認して防ぐ。', 'A notification arriving between checking and registering, so nobody wakes; avoid by register-then-recheck.', 'PR-05'],
+  ['Lost wakeup', '起床の取りこぼし', 'rt', '状態確認とWaker登録の隙間に通知が来て、タスクが起こされないまま止まるバグ。登録してから再確認して防ぐ。', 'A notification arriving between checking and registering, so nobody wakes; avoid by register-then-recheck.', 'PR-05'],
   ['async / await', 'async / await', 'rt', 'Futureを順次処理のように書く構文。awaitの位置でPendingになり得る。', 'Syntax for writing Futures sequentially; each await may return Pending.', 'PR-09'],
   ['Cooperative multitasking', '協調的マルチタスク', 'rt', 'タスクが自分から制御を返す方式。asyncのタスクはawaitで返す。', 'Tasks voluntarily yield control; async tasks yield at await points.', 'PR-05'],
   ['Preemptive multitasking', 'プリエンプティブマルチタスク', 'rt', 'タイマ割り込みで強制的に切り替える方式。', 'The scheduler switches tasks forcibly on timer interrupts.', ''],
@@ -235,7 +246,7 @@ window.GLOSSARY = [
   ['Backpressure', 'バックプレッシャー', 'rt', '下流が詰まっているときに上流の送信を抑える仕組み。リング満杯時の扱い。', 'Slowing producers when consumers are full, e.g. when a ring is full.', 'PR-04'],
   ['Zero-copy', 'ゼロコピー', 'rt', 'データをコピーせずに受け渡すこと。速いが所有権と寿命の管理が難しくなる。', 'Passing data without copying; faster but complicates ownership and lifetimes.', 'PR-04'],
   ['ELF', 'ELF', 'rt', '実行ファイルの形式。セグメントをメモリに読み込んでentryから実行する。', 'Executable format; load segments into memory and jump to the entry point.', ''],
-  ['System call', 'システムコール', 'rt', 'ユーザーモードからカーネルの機能を呼ぶ入口（syscall命令など）。', 'Entry from user mode into kernel services (e.g. the syscall instruction).', ''],
+  ['System call', 'システムコール', 'rt', 'ユーザーモードからカーネルの機能を呼ぶ仕組み（syscall命令など）。', 'Entry from user mode into kernel services (e.g. the syscall instruction).', ''],
   ['Bootloader / BootInfo', 'ブートローダ / BootInfo', 'rt', 'カーネルを読み込みページングを準備して起動する部品。papi_osは bootloader 0.9 crateで、BootInfoにメモリマップとoffsetが入る。', 'Loads the kernel and sets up paging; papi_os uses bootloader 0.9, whose BootInfo carries the memory map and offset.', 'PR-01'],
 
   // ---------------- tools ----------------
@@ -245,7 +256,7 @@ window.GLOSSARY = [
   ['hostfwd', 'ポート転送', 'tool', 'ホストのportへの接続をゲストのportへ転送するslirpの設定。', 'slirp option forwarding a host port to a guest port.', 'PR-09'],
   ['TAP device', 'TAPデバイス', 'tool', 'ホストOSに仮想Ethernetを作るバックエンド。権限が要り、macOSでは手間がかかる。', 'Backend creating a virtual Ethernet interface on the host; needs privileges, awkward on macOS.', ''],
   ['filter-dump', 'filter-dump', 'tool', 'netdevを通るパケットをpcapに書き出すQEMUのオブジェクト。', 'QEMU object writing a netdev\'s packets to a pcap file.', 'PR-03'],
-  ['Wireshark / tshark / tcpdump', 'パケット解析ツール', 'tool', 'pcapを開いて各層のヘッダを解読するツール。', 'Tools that open pcap files and decode every protocol layer.', 'PR-03'],
+  ['Wireshark / tshark / tcpdump', 'パケット解析ツール', 'tool', 'pcapを開いて各層のヘッダを表示するツール。', 'Tools that open pcap files and decode every protocol layer.', 'PR-03'],
   ['Serial console (UART 16550)', 'シリアルコンソール', 'tool', 'ポート0x3F8のUART。-serial stdio でホストのターミナルにログが出る。', 'The UART at port 0x3F8; with -serial stdio, logs appear in the host terminal.', 'PR-01'],
   ['QEMU monitor', 'QEMUモニタ', 'tool', 'info pci、info mtree、info tlb、info pic などでゲストの状態を外から見るコンソール。', 'Console for inspecting guest state: info pci, info mtree, info tlb, info pic…', 'PR-01'],
   ['GDB', 'GDB', 'tool', 'QEMUの -s -S と組み合わせてカーネルをステップ実行するデバッガ。', 'Debugger used with QEMU -s -S to single-step the kernel.', ''],

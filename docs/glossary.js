@@ -6,14 +6,9 @@
  */
 (() => {
   'use strict';
-  // PRs that have an explainer page; other PR tags link to the PR roadmap.
-  const PAGES = {
-    'PR-01': 'pr-01-nic-mmio.html',
-    'PR-02': 'pr-02-dma-memory.html',
-    'PR-03': 'pr-03-tx.html',
-    'PR-04': 'pr-04-rx.html',
-    'PR-05': 'pr-05-nic-irq.html',
-  };
+  // PRs that have an explainer page (glossary-data.js); other PR tags
+  // link to the PR roadmap.
+  const PAGES = window.GLOSSARY_PAGES || {};
 
   document.addEventListener('DOMContentLoaded', () => {
     const root = document.getElementById('glossary');

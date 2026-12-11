@@ -21,7 +21,9 @@ PR-13 HTTP GET). PR-01 to PR-05, the NIC driver phase, each have an interactive
 explainer page (`docs/pr-0*.html`) with step-through diagrams and calculators
 for page walks, BARs, PTE flags, descriptor rings and interrupts. The top page
 also carries a bilingual (Japanese/English) glossary; edit its terms in
-`docs/glossary-data.js`.
+`docs/glossary-data.js`. On every docs page those terms are highlighted, and
+clicking one (or the 用語集 tab on the right edge, or pressing `/`) opens the
+glossary in a side drawer next to the text (`docs/glossary-drawer.js`).
 
 The site is static HTML/CSS/JavaScript in `docs/`. To preview locally:
 

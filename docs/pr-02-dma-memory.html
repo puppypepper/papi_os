@@ -10,6 +10,9 @@
   <script src="roadmap-theme.js"></script>
   <link rel="stylesheet" href="roadmap.css">
   <link rel="stylesheet" href="pr.css">
+  <link rel="stylesheet" href="glossary-drawer.css">
+  <script src="glossary-data.js" defer></script>
+  <script src="glossary-drawer.js" defer></script>
   <script src="pr.js" defer></script>
 </head>
 <body>
@@ -23,12 +26,12 @@
     <section class="pr-hero">
       <div>
         <div class="eyebrow"><span class="tiny-square" aria-hidden="true"></span> <span class="pr-code">PR-02</span> · PHASE A / NIC DRIVER</div>
-        <h1>NICが直接触れる、<br><span>物理的に連続した</span>メモリ。</h1>
-        <p class="lede">NICはCPUのページテーブルを知らない。descriptorに書いた<strong>物理アドレス</strong>へ、CPUを介さずに読み書き（DMA）する。だから「仮想的に連続しているだけ」のVecは渡せない。物理的に連続し、物理アドレスが分かり、NICが使っている間は解放されないバッファを作るのがこのPR。</p>
+        <h1>NICが直接触れる<br><span>物理的に連続した</span>メモリ。</h1>
+        <p class="lede">NICはCPUのページテーブルを使わない。descriptorに書いた<strong>物理アドレス</strong>へ、CPUを介さずに読み書き（DMA）する。だから「仮想的に連続しているだけ」のVecは渡せない。物理的に連続し、物理アドレスが分かり、NICが使っている間は解放されないバッファを作るのがこのPR。</p>
         <div class="chips"><span class="chip">学習ロードマップ: N01後半</span><span class="chip">前提: PR-01</span><span class="chip">次: PR-03 送信</span></div>
       </div>
       <aside class="done-card">
-        <h2>マージした時点で、できること</h2>
+        <h2>マージした時点でできること</h2>
         <ul>
           <li>N個の連続した4 KiBフレームを確保し、<code>{ virt, phys, len }</code> を持つ型として返す</li>
           <li>中身は0で初期化済み。アラインメントを型・assertで保証する</li>
@@ -43,15 +46,15 @@ TX ring: 8 desc x 16 B = 128 B (TDLEN ok, 16B aligned)</div>
 
     <section class="pr-section" aria-labelledby="why">
       <div class="eyebrow">WHY NOT A VEC?</div>
-      <h2 id="why">6ステップで、「CPUの連続」と「NICの連続」の違いを見る</h2>
+      <h2 id="why">「CPUの連続」と「NICの連続」の違いを6ステップで見る</h2>
       <div class="stepper" data-stepper>
         <ol class="step-list">
-          <li data-title="NICは物理アドレスしか知らない" data-detail="CPUの命令は全てMMU（ページテーブル）を通る。NICのbus masterアクセスはMMUを通らず、物理アドレスがそのままメモリコントローラに届く（IOMMUがない構成。QEMUの既定はこれ）。descriptorに仮想アドレスを書くと、NICは<strong>まったく別の物理番地</strong>を読み書きする。">NICはMMUを通らない</li>
-          <li data-title="Vec / Box は仮想的にだけ連続" data-detail="heapは <code>0x4444_4444_0000</code> 以降の仮想範囲で、各4 KiBページは <code>init_heap</code> がframe allocatorから1枚ずつ取ったフレームに写されている。8 KiBのVecは仮想的には連続でも、2枚目のフレームが1枚目の直後にある保証はない。NICに「先頭物理アドレス＋長さ8192」と伝えると、後半は<strong>無関係なフレームを上書き</strong>する。">Vecの落とし穴</li>
-          <li data-title="連続した物理フレームを確保する" data-detail="frame allocatorから連続したN枚を取る。いまの <code>BootInfoFrameAllocator</code> は Usable 領域を<strong>順番に</strong>返す bump 方式なので、連続で呼べば多くの場合は隣り合う。ただし領域の境目をまたぐと飛ぶ。「たまたま連続」を「必ず連続」にするには、取った後で確かめるか、連続を探すAPIを作る。">連続フレームの確保</li>
+          <li data-title="NICは物理アドレスだけを使う" data-detail="CPUの命令は全てMMU（ページテーブル）を通る。NICのbus masterアクセスはMMUを通らず、物理アドレスがそのままメモリコントローラに届く（IOMMUがない構成。QEMUの既定はこれ）。descriptorに仮想アドレスを書くと、NICは<strong>まったく別の物理番地</strong>を読み書きする。">NICはMMUを通らない</li>
+          <li data-title="Vec / Box は仮想的にだけ連続" data-detail="heapは <code>0x4444_4444_0000</code> 以降の仮想範囲で、各4 KiBページは <code>init_heap</code> がframe allocatorから1枚ずつ取ったフレームにマップされている。8 KiBのVecは仮想的には連続でも、2枚目のフレームが1枚目の直後にある保証はない。NICに「先頭物理アドレス＋長さ8192」と伝えると、後半は<strong>無関係なフレームを上書き</strong>する。">Vecの落とし穴</li>
+          <li data-title="連続した物理フレームを確保する" data-detail="frame allocatorから連続したN枚を取る。いまの <code>BootInfoFrameAllocator</code> は Usable 領域を<strong>順番に</strong>返す bump 方式なので、連続で呼べば多くの場合は隣り合う。ただし領域の境目をまたぐと、フレーム番号が飛んで連続しなくなる。「たまたま連続」を「必ず連続」にするには、取った後で確かめるか、連続を探すAPIを作る。">連続フレームの確保</li>
           <li data-title="CPUからはdirect map経由で触る" data-detail="確保したフレームには新しいページテーブル操作は要らない。<code>virt = phys + physical_memory_offset</code> でCPUから読み書きできる。これで <code>{virt, phys}</code> の組が手に入る。NICへはphys、Rustのコードではvirt。">direct mapで触る</li>
-          <li data-title="アラインメントと長さの約束" data-detail="e1000のdescriptorリングは先頭が16バイト境界、長さ（TDLEN/RDLEN）は128バイトの倍数 = descriptor 8個単位。受信バッファは RCTL.BSIZE で2048バイトなどに決まる。4 KiBフレームの先頭を使えば16バイト境界は自動で満たされる。">アラインメント</li>
-          <li data-title="所有権と寿命" data-detail="descriptorを渡した瞬間から、そのバッファの所有者はNIC。CPU側のRustコードは<strong>読んでも書いてもいけない</strong>し、解放もしてはいけない。いまのframe allocatorは解放できないので、最初はリングとバッファをカーネルの寿命いっぱい（<code>'static</code>）持つ設計が最も単純。">所有権と寿命</li>
+          <li data-title="アラインメントと長さの条件" data-detail="e1000のdescriptorリングは先頭が16バイト境界、長さ（TDLEN/RDLEN）は128バイトの倍数 = descriptor 8個単位。受信バッファは RCTL.BSIZE で2048バイトなどに決まる。4 KiBフレームの先頭を使えば16バイト境界は自動で満たされる。">アラインメント</li>
+          <li data-title="所有権と寿命" data-detail="descriptorを渡した瞬間から、そのバッファの所有者はNIC。CPU側のRustコードは<strong>読んでも書いてもいけない</strong>し、解放もしてはいけない。いまのframe allocatorは解放できないので、最初はリングとバッファをカーネルが動いている間ずっと（<code>'static</code>）持ち続ける設計が最も単純。">所有権と寿命</li>
         </ol>
         <div class="stage">
           <div class="stage-svg">
@@ -101,7 +104,7 @@ TX ring: 8 desc x 16 B = 128 B (TDLEN ok, 16B aligned)</div>
               </g>
               <g class="mmio" data-on="2">
                 <rect x="360" y="180" width="60" height="44" fill="var(--nic-own)" fill-opacity=".35"/>
-                <text x="300" y="268" class="svg-small" style="fill:currentColor">NICは「0x40d000 から 8192B」と解釈 → 0x40e（無関係）を上書き！</text>
+                <text x="300" y="268" class="svg-small" style="fill:currentColor">NICは「0x40d000 から 8192B」と解釈 → 0x40e（無関係）を上書き</text>
                 <path class="arrow" d="M120 330 C150 280, 300 260, 340 226" marker-end="url(#ah2)"/>
               </g>
               <g class="phys" data-on="3 4 5 6">
@@ -146,7 +149,7 @@ TX ring: 8 desc x 16 B = 128 B (TDLEN ok, 16B aligned)</div>
 
     <section class="pr-section" aria-labelledby="alloc">
       <div class="eyebrow">TRY IT · CONTIGUOUS FRAMES</div>
-      <h2 id="alloc">bump allocatorで「連続」が崩れる瞬間</h2>
+      <h2 id="alloc">bump allocatorで連続が途切れる例</h2>
       <p class="sub">灰色は予約済み（Usableでない）フレーム。いまの allocator のように先頭から順に1枚ずつ取ると、Usable領域の境目で連続が途切れる。</p>
       <div class="tool">
         <div class="row">
@@ -162,7 +165,7 @@ TX ring: 8 desc x 16 B = 128 B (TDLEN ok, 16B aligned)</div>
 
     <section class="pr-section" aria-labelledby="size">
       <div class="eyebrow">TRY IT · RING SIZING</div>
-      <h2 id="size">リングとバッファに、何枚のフレームが要る？</h2>
+      <h2 id="size">リングとバッファに要るフレームの枚数</h2>
       <div class="tool">
         <div class="row">
           <label>descriptor数 <input type="text" id="r-n" value="8" style="min-width:60px"></label>
@@ -181,7 +184,7 @@ TX ring: 8 desc x 16 B = 128 B (TDLEN ok, 16B aligned)</div>
         <li><code>src/memory.rs</code><span>公開範囲の整理 <span class="badge edit">変更</span></span></li>
       </ul>
       <details class="hint"><summary>型に何を持たせる？ <span class="lv">ヒント1</span></summary><div>
-        <p>最小は <code>virt: u64</code>, <code>phys: u64</code>, <code>len: usize</code>。NICに渡す関数は <code>phys()</code> だけを公開し、CPU側のアクセスは <code>as_mut_slice()</code> のようにvirtから作る。<code>Clone</code>/<code>Copy</code>を実装しないと「同じ領域を2人が持つ」ことを型で防げる。</p>
+        <p>最小は <code>virt: u64</code>, <code>phys: u64</code>, <code>len: usize</code>。NICに渡す関数は <code>phys()</code> だけを公開し、CPU側のアクセスは <code>as_mut_slice()</code> のようにvirtから作る。<code>Clone</code>/<code>Copy</code>を実装しないと「同じ領域を2か所から持つ」ことを型で防げる。</p>
       </div></details>
       <details class="hint"><summary>キャッシュ属性はUCにすべき？ <span class="lv">ヒント2</span></summary><div>
         <p>x86ではDMAはキャッシュとコヒーレント（NICの書き込みはCPUキャッシュにsnoopされる）なので、DMAバッファはWB（direct mapのまま）でよい。UCが必要なのはMMIOレジスタ（PR-01）。ここがARMなど他アーキテクチャとの大きな違い。</p>
@@ -209,7 +212,7 @@ for i in 0..pages {
       </div></details>
       <div class="grid-2" style="margin-top:16px">
         <div class="card"><h3>説明してみる</h3><ul>
-          <li>仮想的に連続したVecは、物理的にも連続している？</li>
+          <li>仮想的に連続したVecは物理的にも連続している？</li>
           <li>なぜDMAバッファはWBでよく、MMIOはUCが要る？</li>
           <li>volatileだけでDMAの同期が完了しないのはなぜ？</li>
         </ul></div>

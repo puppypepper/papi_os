@@ -10,6 +10,9 @@
   <script src="roadmap-theme.js"></script>
   <link rel="stylesheet" href="roadmap.css">
   <link rel="stylesheet" href="pr.css">
+  <link rel="stylesheet" href="glossary-drawer.css">
+  <script src="glossary-data.js" defer></script>
+  <script src="glossary-drawer.js" defer></script>
   <script src="pr.js" defer></script>
 </head>
 <body>
@@ -24,11 +27,11 @@
       <div>
         <div class="eyebrow"><span class="tiny-square" aria-hidden="true"></span> <span class="pr-code">PR-04</span> · PHASE A / NIC DRIVER</div>
         <h1>空のバッファを先に渡し、<br><span>埋まったら返してもらう</span>。</h1>
-        <p class="lede">受信は送信の裏返し。CPUは空のバッファを並べたリングをNICに預けておき、フレームが届くとNICがDMAで書き込んでDDを立てる。CPUはDDを見て中身を取り出し、バッファを<strong>返却</strong>する。返却を忘れると、数枚受信したところで止まる。</p>
+        <p class="lede">受信では、送信と逆向きにデータが流れる。CPUは空のバッファを並べたリングをNICに預けておき、フレームが届くとNICがDMAで書き込んでDDを立てる。CPUはDDを見て中身を取り出し、バッファを<strong>返却</strong>する。返却を忘れると、数枚受信したところで止まる。</p>
         <div class="chips"><span class="chip">学習ロードマップ: N02</span><span class="chip">前提: PR-03</span><span class="chip">次: PR-05 割り込み</span></div>
       </div>
       <aside class="done-card">
-        <h2>マージした時点で、できること</h2>
+        <h2>マージした時点でできること</h2>
         <ul>
           <li>RXリング（8 desc × 2048 B）を登録し、RCTLで受信を有効化</li>
           <li>手組みのARP requestを送り、QEMU（slirp）からのARP replyを受信してダンプ</li>
@@ -70,7 +73,7 @@ RX[1] len=60 ...  (RDT=1)</div>
         <thead><tr><th>#</th><th>初期化</th><th>理由</th></tr></thead>
         <tbody>
           <tr><td>1</td><td>RAL0/RAH0 に自分のMAC（AV=1）</td><td>PR-01で読んだ値。ユニキャストのフィルタに使われる</td></tr>
-          <tr><td>2</td><td>MTA[0..127] = 0</td><td>マルチキャスト表のゴミで余計なフレームを受けない</td></tr>
+          <tr><td>2</td><td>MTA[0..127] = 0</td><td>マルチキャスト表に残った不定の値で、余計なフレームを受け取らないようにする</td></tr>
           <tr><td>3</td><td>各desc.addr = バッファの<strong>物理</strong>アドレス、status=0</td><td>空バッファを並べる</td></tr>
           <tr><td>4</td><td>RDBAL/RDBAH, RDLEN = N×16</td><td>リングを登録</td></tr>
           <tr><td>5</td><td>RDH = 0, RDT = N−1</td><td>N−1枚をNICに預ける（1枠空けて満杯と空を区別）</td></tr>
@@ -81,7 +84,7 @@ RX[1] len=60 ...  (RDT=1)</div>
 
     <section class="pr-section" aria-labelledby="desc">
       <div class="eyebrow">LEGACY RX DESCRIPTOR (16 BYTES)</div>
-      <h2 id="desc">descriptorと、受け取ったフレーム</h2>
+      <h2 id="desc">descriptorと受け取ったフレーム</h2>
       <div class="grid-2">
         <div class="table-wrap"><table class="regtable">
           <thead><tr><th>byte</th><th>field</th><th>書く人</th></tr></thead>
@@ -219,7 +222,7 @@ self.next = (i + 1) % N</pre>
         // range, and slot i becomes the new "one empty slot".
         s.slots[s.rdt] = { owner: 'nic', text: '空buf', sub: 'DD=0' };
         s.slots[i] = { owner: 'empty', text: '未提供' };
-        log(`CPU: status=0 → write_reg(RDT, ${i})。旧RDT[${s.rdt}]がNICの持ち物になった`);
+        log(`CPU: status=0 → write_reg(RDT, ${i})。旧RDT[${s.rdt}]をNICが所有するようになった`);
         s.rdt = i; s.next = (i + 1) % N; s.holding = null;
       },
       reset,

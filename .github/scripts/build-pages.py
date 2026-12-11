@@ -28,6 +28,8 @@ assets = (
     "pr.js",
     "glossary-data.js",
     "glossary.js",
+    "glossary-drawer.js",
+    "glossary-drawer.css",
 )
 names = {}
 for name in assets:

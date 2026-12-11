@@ -10,6 +10,9 @@
   <script src="roadmap-theme.js"></script>
   <link rel="stylesheet" href="roadmap.css">
   <link rel="stylesheet" href="pr.css">
+  <link rel="stylesheet" href="glossary-drawer.css">
+  <script src="glossary-data.js" defer></script>
+  <script src="glossary-drawer.js" defer></script>
   <script src="pr.js" defer></script>
 </head>
 <body>
@@ -23,16 +26,16 @@
     <section class="pr-hero">
       <div>
         <div class="eyebrow"><span class="tiny-square" aria-hidden="true"></span> <span class="pr-code">PR-05</span> · PHASE A / NIC DRIVER · 最後</div>
-        <h1>届いたら、<br><span>起こしてもらう</span>。</h1>
-        <p class="lede">PR-04までのpollingは、何も来なくてもCPUを回し続ける。NICに「受信したら割り込みを上げて」と頼み、PICからIDTのハンドラへ、そしてWaker経由で受信タスクを起こす。既にあるtimer/keyboardの割り込みと、<code>BTreeMapExecutor</code> の <code>sleep_if_idle</code> がそのまま土台になる。</p>
+        <h1>受信したら<br><span>割り込みでタスクを起こす</span>。</h1>
+        <p class="lede">PR-04までのpollingでは、何も届かなくてもCPUがループを回し続ける。NICに「受信したら割り込みを上げて」と頼み、PICからIDTのハンドラへ、そしてWaker経由で受信タスクを起こす。既にあるtimer/keyboardの割り込みと、<code>BTreeMapExecutor</code> の <code>sleep_if_idle</code> がそのまま使える。</p>
         <div class="chips"><span class="chip">学習ロードマップ: N02の発展</span><span class="chip">前提: PR-04</span><span class="chip">次: PR-06 時刻とsleep</span></div>
       </div>
       <aside class="done-card">
-        <h2>マージした時点で、できること</h2>
+        <h2>マージした時点でできること</h2>
         <ul>
           <li>NICのIRQ番号をPCI configから読み、IDTにハンドラを登録</li>
           <li>受信のたびにハンドラが走り、asyncの受信タスクが起きる</li>
-          <li>何も来ない間はCPUが <code>hlt</code> で眠っている（timer以外の起床なし）</li>
+          <li>何も届かない間はCPUが <code>hlt</code> で停止している（timer以外では再開しない）</li>
         </ul>
         <div class="terminal"><span class="dim">$ cargo run   # 期待するログの形（値は例）</span>
 NIC IRQ line: 11 → vector 43
@@ -43,15 +46,15 @@ rx task: frame len=60 type=0x0806</div>
 
     <section class="pr-section" aria-labelledby="path">
       <div class="eyebrow">THE INTERRUPT PATH</div>
-      <h2 id="path">7ステップで、1枚の受信がタスクを起こすまで</h2>
+      <h2 id="path">1フレームの受信がタスクを起こすまでの7ステップ</h2>
       <div class="stepper" data-stepper>
         <ol class="step-list">
           <li data-title="NICが割り込み原因を立てる" data-detail="IMS（0x00D0）で許可した原因だけが割り込みになる。受信なら <strong>RXT0</strong>（bit7、受信タイマ満了=フレームが書かれた）。フレームをDMAで書き終えると ICR.RXT0 が立ち、PCIの<strong>INTA#</strong>線をアサートする。">NIC: ICRとINTA#</li>
           <li data-title="どのIRQ線に来るか" data-detail="PCIのINTA#が8259 PICのどの入力につながるかは、マザーボード（QEMUではPIIX）とBIOSが決める。BIOSが決めた番号は config space offset <code>0x3C</code>（Interrupt Line）に書いてある。QEMUのi440fxでスロット3のe1000なら <strong>11</strong> になることが多いが、<strong>ログで確かめる</strong>。">Interrupt Line (0x3C)</li>
-          <li data-title="PICのマスクを外す" data-detail="IRQ 8〜15はslave PIC、slaveはmasterのIRQ2につながっている（cascade）。slaveのIMRでIRQ11（bit3）を、masterのIMRでIRQ2（bit2）を0にしないと信号は止まる。いまの <code>initialize()</code> はBIOSのマスクを保存・復元しているので、<strong>何が開いているか</strong>を確かめる。">PICのマスク</li>
+          <li data-title="PICのマスクを外す" data-detail="IRQ 8〜15はslave PIC、slaveはmasterのIRQ2につながっている（cascade）。slaveのIMRでIRQ11（bit3）を、masterのIMRでIRQ2（bit2）を0にしないと信号は止まる。いまの <code>initialize()</code> はBIOSのマスクを保存・復元しているので、<strong>どのIRQのマスクが外れているか</strong>を確かめる。">PICのマスク</li>
           <li data-title="CPUがベクタに変換してIDTへ" data-detail="slaveのoffsetは <code>PIC2_OFFSET = 40</code>。IRQ11はslaveの入力3なので、ベクタは 40 + 3 = <strong>43</strong>。IF=1（<code>interrupts::enable()</code> 済み）ならCPUは今の命令を区切って <code>IDT[43]</code> のハンドラへ飛ぶ。<code>hlt</code> 中なら目を覚ます。">vector 43 → IDT</li>
           <li data-title="ハンドラは最小限" data-detail="(1) ICRを読む：<strong>読むとクリアされ、INTA#が下がる</strong>。(2) 登録済みのWakerを <code>wake()</code>。(3) EOIをslave→masterの順に送る（slave由来の割り込みは両方に必要）。受信データはここで処理しない。heap確保やlockの長時間保持もしない。">handler: ICR → wake → EOI</li>
-          <li data-title="executorが目を覚ます" data-detail="<code>wake()</code> は <code>TaskWaker</code> によってtask idをキューへ入れるだけ。ハンドラから戻ると <code>sleep_if_idle()</code> の <code>enable_and_hlt()</code> が抜け、<code>run()</code> のループがキューからtaskを取り出してpollする。">executor: hltから復帰</li>
+          <li data-title="executorがhltから戻る" data-detail="<code>wake()</code> は <code>TaskWaker</code> によってtask idをキューへ入れるだけ。ハンドラから戻ると <code>sleep_if_idle()</code> の <code>enable_and_hlt()</code> が抜け、<code>run()</code> のループがキューからtaskを取り出してpollする。">executor: hltから復帰</li>
           <li data-title="受信タスクがリングを空にする" data-detail="pollされたFutureは PR-04 の <code>poll_receive()</code> を <strong>Noneになるまで</strong>繰り返す（1回の割り込みで複数フレームが届いていることがある）。最後にWakerを登録し直してから、<strong>もう一度DDを確かめて</strong> Pending を返す。この順番が逆だと取りこぼす（下の比較）。">rx task: drain → Pending</li>
         </ol>
         <div class="stage">
@@ -134,7 +137,7 @@ rx task: frame len=60 type=0x0806</div>
     <section class="pr-section" aria-labelledby="race">
       <div class="eyebrow">THE LOST WAKEUP</div>
       <h2 id="race">「登録してから、もう一度見る」の理由</h2>
-      <p class="sub">割り込みは命令と命令の間のどこにでも割り込める。順番を1つ間違えると、フレームが届いているのに誰も起きない。</p>
+      <p class="sub">割り込みは命令と命令の間のどこにでも割り込める。順番を1つ間違えると、フレームが届いているのに受信タスクが起こされない。</p>
       <div class="tool">
         <div class="row"><button class="btn" type="button" id="race-step">1 tick 進める</button><button class="btn" type="button" id="race-reset">最初から</button></div>
         <div class="grid-2">

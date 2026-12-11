@@ -10,6 +10,9 @@
   <script src="roadmap-theme.js"></script>
   <link rel="stylesheet" href="roadmap.css">
   <link rel="stylesheet" href="pr.css">
+  <link rel="stylesheet" href="glossary-drawer.css">
+  <script src="glossary-data.js" defer></script>
+  <script src="glossary-drawer.js" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#content">本文へ</a>
@@ -22,8 +25,8 @@
     <section class="pr-hero">
       <div>
         <div class="eyebrow"><span class="tiny-square" aria-hidden="true"></span> ONE PR = ONE FEATURE</div>
-        <h1>NICの1レジスタから、<br><span>HTTP GET</span>まで13のPR。</h1>
-        <p class="lede">各PRは「マージした時点で、ログかpcapで新しく観察できることが1つ増える」大きさ。CR3を読むだけ、のような部品はPRにせず、それを使う機能のPRの中の1ステップとして扱う。説明ページがあるPRは開いて、図とツールで確かめられる。</p>
+        <h1>NICの1レジスタから<br><span>HTTP GET</span>まで13のPR。</h1>
+        <p class="lede">各PRは「マージした時点で、ログかpcapで新しく観察できることが1つ増える」大きさ。「CR3を読むだけ」のような部品はPRにせず、それを使う機能のPRの中の1ステップとして扱う。説明ページがあるPRは開いて、図とツールで確かめられる。</p>
       </div>
       <aside class="done-card">
         <h2>PRの単位の決め方</h2>
@@ -37,9 +40,9 @@
 
     <section class="phase" aria-labelledby="phase-a">
       <div class="eyebrow">PHASE A · NIC DRIVER (e1000)</div>
-      <h2 id="phase-a">NICドライバ：pollingから割り込みまで</h2>
+      <h2 id="phase-a">pollingから割り込みまでのNICドライバ</h2>
       <div class="pr-list">
-        <article class="pr-card has-page"><div class="top"><span class="pr-code">PR-01</span><span class="chip now">feature/nic 作業中</span></div><h3>NICのレジスタを読む</h3><p class="feature">BAR0 → 物理アドレス → ページテーブル（CR3〜L1）を確認 → UCで写す → STATUSとMACを読む</p><p class="verify">シリアルにMACとlink状態</p><a class="open" href="pr-01-nic-mmio.html">説明ページを開く →</a></article>
+        <article class="pr-card has-page"><div class="top"><span class="pr-code">PR-01</span><span class="chip now">feature/nic 作業中</span></div><h3>NICのレジスタを読む</h3><p class="feature">BAR0 → 物理アドレス → ページテーブル（CR3〜L1）を確認 → UCでマップ → STATUSとMACを読む</p><p class="verify">シリアルにMACとlink状態</p><a class="open" href="pr-01-nic-mmio.html">説明ページを開く →</a></article>
         <article class="pr-card has-page"><div class="top"><span class="pr-code">PR-02</span><span>N01</span></div><h3>DMA用メモリを用意する</h3><p class="feature">物理的に連続し、物理アドレスが分かり、寿命が保証されたバッファの型</p><p class="verify">全ページでvirt→physが一致</p><a class="open" href="pr-02-dma-memory.html">説明ページを開く →</a></article>
         <article class="pr-card has-page"><div class="top"><span class="pr-code">PR-03</span><span>N02</span></div><h3>1フレームを送信する</h3><p class="feature">reset・bus master・TXリング・TDT。QEMUのfilter-dumpでpcap</p><p class="verify">Wiresharkに自作フレーム</p><a class="open" href="pr-03-tx.html">説明ページを開く →</a></article>
         <article class="pr-card has-page"><div class="top"><span class="pr-code">PR-04</span><span>N02</span></div><h3>フレームを受信する</h3><p class="feature">RXリング・RDT返却・長さ検査。手組みARP requestへのreplyを受信</p><p class="verify">連続して何枚も受信できる</p><a class="open" href="pr-04-rx.html">説明ページを開く →</a></article>
@@ -49,7 +52,7 @@
 
     <section class="phase" aria-labelledby="phase-b">
       <div class="eyebrow">PHASE B · PROTOCOL STACK</div>
-      <h2 id="phase-b">プロトコルスタック：ARPからHTTPまで</h2>
+      <h2 id="phase-b">ARPからHTTPまでのプロトコルスタック</h2>
       <div class="pr-list">
         <article class="pr-card"><div class="top"><span class="pr-code">PR-06</span><span>F01要確認</span></div><h3>時刻と sleep</h3><p class="feature">PIT/TSCからの単調時刻、timer wheelかBTreeMapでsleep Future、timeout</p><p class="verify">sleep(100ms)が実時間と合う</p></article>
         <article class="pr-card"><div class="top"><span class="pr-code">PR-07</span><span>N03</span></div><h3>ARP</h3><p class="feature">Ethernet parse/build、NetDevice抽象、ARP request/reply、cache・再送・期限</p><p class="verify">10.0.2.2のMACを解決、ARPに応答</p></article>

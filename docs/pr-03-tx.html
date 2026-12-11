@@ -10,6 +10,9 @@
   <script src="roadmap-theme.js"></script>
   <link rel="stylesheet" href="roadmap.css">
   <link rel="stylesheet" href="pr.css">
+  <link rel="stylesheet" href="glossary-drawer.css">
+  <script src="glossary-data.js" defer></script>
+  <script src="glossary-drawer.js" defer></script>
   <script src="pr.js" defer></script>
 </head>
 <body>
@@ -23,12 +26,12 @@
     <section class="pr-hero">
       <div>
         <div class="eyebrow"><span class="tiny-square" aria-hidden="true"></span> <span class="pr-code">PR-03</span> · PHASE A / NIC DRIVER</div>
-        <h1>descriptorを置いて、<br><span>tailを進める</span>と、送信が始まる。</h1>
+        <h1>descriptorを置いて<br><span>tailを進める</span>と送信が始まる。</h1>
         <p class="lede">NICのリセット、bus masteringの許可、TXリングの登録。最後にdescriptorを1つ埋めてTDTを1つ進めると、NICがDMAでフレームを読み出して送信する。ホスト側のpcapに自分のフレームが見えたら完成。</p>
         <div class="chips"><span class="chip">学習ロードマップ: N02</span><span class="chip">前提: PR-01, PR-02</span><span class="chip">次: PR-04 受信</span></div>
       </div>
       <aside class="done-card">
-        <h2>マージした時点で、できること</h2>
+        <h2>マージした時点でできること</h2>
         <ul>
           <li>NICをリセットし、TXリング（8 desc）を登録できる</li>
           <li>任意のbyte列を1フレームとして送信し、DDビットで完了を確認する</li>
@@ -45,7 +48,7 @@
       <div class="table-wrap"><table class="regtable">
         <thead><tr><th>#</th><th>どこに</th><th>何を</th><th>なぜ</th></tr></thead>
         <tbody>
-          <tr><td>1</td><td>PCI config 0x04 (Command)</td><td>bit1 Memory Space, <strong>bit2 Bus Master</strong> を1に</td><td>bus masterが0だとNICはDMAできない。MMIOを読めていても送信だけ沈黙する典型的な原因</td></tr>
+          <tr><td>1</td><td>PCI config 0x04 (Command)</td><td>bit1 Memory Space, <strong>bit2 Bus Master</strong> を1に</td><td>bus masterが0だとNICはDMAできない。MMIOは読めるのに送信だけされない、よくある原因</td></tr>
           <tr><td>2</td><td>IMC 0x00D8</td><td><code>0xFFFF_FFFF</code></td><td>割り込みを全部止めてから触る（IRQはPR-05）</td></tr>
           <tr><td>3</td><td>CTRL 0x0000</td><td>bit26 RST を1に → 0に戻るまで待つ</td><td>前の状態を捨てる。リセット中のレジスタアクセスは避ける</td></tr>
           <tr><td>4</td><td>IMC / CTRL</td><td>再びIMC、CTRLに SLU(bit6)·ASDE(bit5)</td><td>リセットで値が戻る。link upを促す</td></tr>
@@ -60,8 +63,8 @@
 
     <section class="pr-section" aria-labelledby="ring">
       <div class="eyebrow">TRY IT · TX RING</div>
-      <h2 id="ring">head と tail の追いかけっこ</h2>
-      <p class="sub"><span style="color:var(--cpu-own);font-weight:700">TDT</span>はCPUが書く（「ここまで渡した」）。<span style="color:var(--nic-own);font-weight:700">TDH</span>はNICが進める（「ここまで処理した」）。head ≦ i ＜ tail の範囲がNICの持ち物。</p>
+      <h2 id="ring">TDH（head）とTDT（tail）の進み方</h2>
+      <p class="sub"><span style="color:var(--cpu-own);font-weight:700">TDT</span>はCPUが書く（「ここまで渡した」）。<span style="color:var(--nic-own);font-weight:700">TDH</span>はNICが進める（「ここまで処理した」）。head ≦ i ＜ tail の範囲はNICが所有する。</p>
       <div class="tool">
         <div class="row">
           <button class="btn" type="button" data-act="write">① CPU: descを書く</button>
@@ -72,7 +75,7 @@
         </div>
         <div style="overflow-x:auto"><svg id="tx-ring" style="width:100%;min-width:720px" role="img" aria-label="TXディスクリプタリング"></svg></div>
         <div id="tx-log" class="terminal" style="min-height:90px" aria-live="polite"></div>
-        <p class="note">色: <span style="color:var(--cpu-own)">青=CPUが書き中</span> / <span style="color:var(--nic-own)">橙=NICの持ち物</span> / <span style="color:var(--green)">緑=送信済み(DD=1)・回収待ち</span> / 灰=空き。</p>
+        <p class="note">色: <span style="color:var(--cpu-own)">青=CPUが書き中</span> / <span style="color:var(--nic-own)">橙=NICが所有</span> / <span style="color:var(--green)">緑=送信済み(DD=1)・回収待ち</span> / 灰=空き。</p>
       </div>
     </section>
 
@@ -85,7 +88,7 @@
           <tr><td>0..7</td><td>buffer address</td><td>CPU</td><td>フレームが入ったバッファの<strong>物理</strong>アドレス</td></tr>
           <tr><td>8..9</td><td>length</td><td>CPU</td><td>送るバイト数（FCSを除く）</td></tr>
           <tr><td>10</td><td>CSO</td><td>CPU</td><td>checksum offload位置（使わない: 0）</td></tr>
-          <tr><td>11</td><td>CMD</td><td>CPU</td><td>下で解読</td></tr>
+          <tr><td>11</td><td>CMD</td><td>CPU</td><td>下でデコード</td></tr>
           <tr><td>12</td><td>STA</td><td><strong>NIC</strong></td><td>bit0 DD = 完了。CPUは書く前に0にする</td></tr>
           <tr><td>13</td><td>CSS</td><td>CPU</td><td>0</td></tr>
           <tr><td>14..15</td><td>special</td><td>CPU</td><td>VLAN用（0）</td></tr>
@@ -142,7 +145,7 @@
         <p><code>#[repr(C)]</code> で16バイトの構造体にし、<code>size_of</code>が16になることをconst assertで確かめる。<code>#[repr(packed)]</code> は不要（全フィールドが自然に並ぶ）で、参照を作れなくなるので避ける。リング全体はPR-02の領域を <code>*mut TxDesc</code> として見る。</p>
       </div></details>
       <details class="hint"><summary>tailを書く直前に必要なもの <span class="lv">ヒント2</span></summary><div>
-        <p>descriptorとバッファへの書き込みが<strong>全部終わってから</strong>TDTに書く。x86ではWBメモリへのストアとUC(MMIO)へのストアの順序はハードウェアが守るので、必要なのはコンパイラの並べ替え防止：descriptorをvolatileで書くか、<code>compiler_fence(Ordering::Release)</code>。</p>
+        <p>descriptorとバッファへの書き込みが<strong>全部終わってから</strong>TDTに書く。x86ではWBメモリへのストアとUC(MMIO)へのストアの順序はハードウェアが守るので、必要なのはコンパイラによる並べ替えを防ぐこと。descriptorをvolatileで書くか、<code>compiler_fence(Ordering::Release)</code>を置く。</p>
       </div></details>
       <details class="hint"><summary>送信完了の待ち方 <span class="lv">ヒント3</span></summary><div>
         <p>CMDにRSを立てたdescriptorだけ、NICがSTA.DDを書き戻す。<code>read_volatile</code> でDDを有限回ポーリングし、上限を超えたらエラーにする（無限ループにしない）。DDを見る前にTDHを読んでもよいが、descriptor側で判断するのが標準的。</p>
