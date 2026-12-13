@@ -36,6 +36,19 @@ code, .mono { font-family:ui-monospace,SFMono-Regular,Consolas,monospace; font-s
 pre.code { background:var(--code-bg); border:1px solid var(--line); border-radius:8px; padding:12px 14px; overflow-x:auto; font-size:12.5px; line-height:1.65; margin:10px 0; }
 .terminal { background:#182438; color:#dfe7f6; border-radius:8px; padding:12px 14px; font-family:ui-monospace,monospace; font-size:12.5px; line-height:1.7; overflow-x:auto; white-space:pre; }
 .terminal .dim { color:#8b9ab6; }
+/* Numbered "what / why" step cards (PR-01 #read-steps). The number is a
+ * CSS counter so steps can be reordered without renumbering by hand. */
+.why-steps { list-style:none; margin:0; padding:0; display:grid; gap:12px; counter-reset:why; }
+.why-steps > li { counter-increment:why; position:relative; padding-left:62px; }
+.why-steps > li::before { content:counter(why); position:absolute; left:20px; top:19px; width:28px; height:28px; border-radius:50%; background:var(--blue); color:#fff; font:700 13px/28px ui-monospace,SFMono-Regular,Consolas,monospace; text-align:center; }
+:root[data-theme="dark"] .why-steps > li::before { color:var(--bg); }
+.why-steps p { margin:8px 0; }
+.why-steps ul { margin:6px 0; padding-left:20px; }
+.why-steps .label { display:inline-block; font-size:11px; font-weight:700; letter-spacing:.04em; border-radius:4px; padding:0 7px; margin-right:8px; line-height:1.8; }
+.why-steps .label.what { background:var(--tint); color:var(--blue); }
+.why-steps .label.why { border:1px solid var(--orange); color:var(--orange); }
+:root[data-theme="dark"] .why-steps .label.why { border-color:#f2b580; color:#f2b580; }
+@media (max-width:640px) { .why-steps > li { padding-left:22px; padding-top:54px; } .why-steps > li::before { top:18px; left:22px; } }
 .note { font-size:12.5px; color:var(--muted); border-left:3px solid var(--line); padding:4px 0 4px 12px; margin:12px 0; }
 .warn { font-size:13px; border:1px solid #e5b781; background:#fcf7f0; border-radius:8px; padding:10px 14px; margin:12px 0; }
 :root[data-theme="dark"] .warn { background:#322a20; border-color:#c39b65; }
