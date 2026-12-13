@@ -13,6 +13,7 @@ use crate::arch::x86_64::pci::{
     PciDeviceConfig,
 };
 use crate::arch::x86_64::pic::init_pics;
+use crate::drivers::e1000::E1000;
 use crate::memory::{init_heap, BootInfoFrameAllocator, PageMapper, PhysicalMemoryOffest};
 use crate::task::executor::btree_map_executor::BTreeMapExecutor;
 use crate::task::{sample_async_task1, sample_async_task3, Task};
@@ -154,31 +155,32 @@ fn kernel_main(boot_info: &'static BootInfo) -> ! {
             let entry = page_mapper.look_up_mapping(nic_direct_map_virt);
             serial_println!("{:?}", entry);
 
-            // STATUS register offset from BAR0 (Intel 8254x SDM register list).
-            let status_offset = 0x0000_0000_0000_0008;
-            let addr = nic_direct_map_virt + status_offset;
-            // Registers are 32-bit; volatile so the compiler never drops or merges the read.
-            // SAFETY: addr is inside the NIC register block, mapped UC above, and 4-byte aligned.
-            let status = unsafe { core::ptr::read_volatile(addr as *const u32) };
-            // bit0 FD (full duplex), bit1 LU (link up), bits7..6 SPEED (0b10 = 1000 Mb/s).
-            serial_println!("status: {:#010x}", status);
-            let ral0_offset = 0x0000_0000_0000_5400;
-            let ral0_addr = nic_direct_map_virt + ral0_offset;
-            let ral0 = unsafe { core::ptr::read_volatile(ral0_addr as *const u32) };
-            serial_println!("ral0: {:#010x}", ral0);
-            let rah0_offset = 0x0000_0000_0000_5404;
-            let rah0_addr = nic_direct_map_virt + rah0_offset;
-            let rah0 = unsafe { core::ptr::read_volatile(rah0_addr as *const u32) };
-            serial_println!("rah0: {:#010x}", rah0);
-
-            serial_println!("{:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
-                (ral0 >> 0) as u8,
-                (ral0 >> 8) as u8,
-                (ral0 >> 16) as u8,
-                (ral0 >> 24) as u8,
-                (rah0 >> 0) as u8,
-                (rah0 >> 8) as u8,
+            // SAFETY: the direct-map alias of BAR0 was made UC above and the
+            // direct map stays mapped for the kernel's lifetime.
+            let nic = unsafe { E1000::new(nic_direct_map_virt) };
+            serial_println!(
+                "NIC STATUS: {:#010x} link={} speed={} full_duplex={}",
+                nic.status(),
+                if nic.link_up() { "up" } else { "down" },
+                nic.speed_mbps(),
+                nic.full_duplex(),
             );
+            match nic.mac_address() {
+                Some(m) => {
+                    serial_println!(
+                        "NIC MAC: {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
+                        m[0],
+                        m[1],
+                        m[2],
+                        m[3],
+                        m[4],
+                        m[5]
+                    );
+                }
+                None => {
+                    serial_println!("NIC MAC: not valid (RAH0.AV = 0)");
+                }
+            }
         }
         None => {
             serial_println!("No network device found.");
@@ -239,6 +241,7 @@ fn panic(info: &PanicInfo) -> ! {
 }
 
 mod arch;
+mod drivers;
 mod memory;
 mod serial;
 mod task;
