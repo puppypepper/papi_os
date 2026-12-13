@@ -111,8 +111,7 @@ fn kernel_main(boot_info: &'static BootInfo) -> ! {
             // - Some(phys): a second (alias) mapping of the NIC registers
             //   already exists, created with normal cacheable attributes.
             // - None: no alias exists at that address in the direct map.
-            // The answer decides which cache attributes are safe to use when
-            // we map the NIC with `map_physical_page`.
+            // The alias exists, so we reuse it and make it uncached below.
             let nic_direct_map_virt: u64 = physical_memory_offset.as_u64() + nic_mmio_phys;
             let nic_direct_map_phys = page_mapper.virt_to_phys(nic_direct_map_virt);
             // `virt_to_phys` returns a plain u64, and `{:?}` would print it in
@@ -133,9 +132,15 @@ fn kernel_main(boot_info: &'static BootInfo) -> ! {
                 }
             }
 
+            // Before: the direct map is for RAM, so expect WB (PWT/PCD clear).
             let entry = page_mapper.look_up_mapping(nic_direct_map_virt);
             serial_println!("{:?}", entry);
 
+            // Device registers must not be cached, or reads may return stale values.
+            // PCD + PWT select PAT index 3 = UC with the default PAT table.
+            // WRITABLE: later PRs write NIC registers.
+            // This is a 2 MiB huge page, so the whole 2 MiB becomes UC.
+            // OK on QEMU because this range is PCI MMIO with no RAM.
             let mmio_flags = PageTableFlags::PRESENT
                 | PageTableFlags::WRITABLE
                 | PageTableFlags::NO_CACHE
@@ -145,8 +150,35 @@ fn kernel_main(boot_info: &'static BootInfo) -> ! {
                 .expect("failed to update flags");
             serial_println!("Flags updated");
 
+            // After: PCD and PWT should be set.
             let entry = page_mapper.look_up_mapping(nic_direct_map_virt);
             serial_println!("{:?}", entry);
+
+            // STATUS register offset from BAR0 (Intel 8254x SDM register list).
+            let status_offset = 0x0000_0000_0000_0008;
+            let addr = nic_direct_map_virt + status_offset;
+            // Registers are 32-bit; volatile so the compiler never drops or merges the read.
+            // SAFETY: addr is inside the NIC register block, mapped UC above, and 4-byte aligned.
+            let status = unsafe { core::ptr::read_volatile(addr as *const u32) };
+            // bit0 FD (full duplex), bit1 LU (link up), bits7..6 SPEED (0b10 = 1000 Mb/s).
+            serial_println!("status: {:#010x}", status);
+            let ral0_offset = 0x0000_0000_0000_5400;
+            let ral0_addr = nic_direct_map_virt + ral0_offset;
+            let ral0 = unsafe { core::ptr::read_volatile(ral0_addr as *const u32) };
+            serial_println!("ral0: {:#010x}", ral0);
+            let rah0_offset = 0x0000_0000_0000_5404;
+            let rah0_addr = nic_direct_map_virt + rah0_offset;
+            let rah0 = unsafe { core::ptr::read_volatile(rah0_addr as *const u32) };
+            serial_println!("rah0: {:#010x}", rah0);
+
+            serial_println!("{:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
+                (ral0 >> 0) as u8,
+                (ral0 >> 8) as u8,
+                (ral0 >> 16) as u8,
+                (ral0 >> 24) as u8,
+                (rah0 >> 0) as u8,
+                (rah0 >> 8) as u8,
+            );
         }
         None => {
             serial_println!("No network device found.");
