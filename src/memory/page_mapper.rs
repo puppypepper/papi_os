@@ -1,7 +1,12 @@
+use crate::memory::page_mapper::MapPhysicalPageError::{
+    MappingFailed, UnalignedPhysicalAddress, UnalignedVirtualAddress,
+};
 use crate::memory::BootInfoFrameAllocator;
 use x86_64::registers::control::{Cr3, Cr3Flags};
+use x86_64::structures::paging::mapper::{MapToError, MappedFrame, TranslateResult};
 use x86_64::structures::paging::{
-    FrameAllocator, Mapper, OffsetPageTable, Page, PageTable, PageTableFlags, PhysFrame, Size4KiB,
+    FrameAllocator, Mapper, OffsetPageTable, Page, PageTable, PageTableFlags, PhysFrame, Size2MiB,
+    Size4KiB, Translate,
 };
 use x86_64::{PhysAddr, VirtAddr};
 
@@ -14,7 +19,7 @@ pub unsafe fn init_page_mapper(physical_memory_offest: &PhysicalMemoryOffest) ->
     let level4_table = active_level4_table(physical_memory_offest);
 
     PageMapper {
-        _inner: OffsetPageTable::new(level4_table, physical_memory_offest.as_virt_addr()),
+        page_table: OffsetPageTable::new(level4_table, physical_memory_offest.as_virt_addr()),
     }
 }
 
@@ -67,7 +72,7 @@ impl PhysicalMemoryOffest {
 // it knows how to translate "map this virtual page to that physical frame"
 // into concrete page-table writes.
 pub struct PageMapper {
-    _inner: OffsetPageTable<'static>,
+    page_table: OffsetPageTable<'static>,
 }
 
 impl PageMapper {
@@ -98,7 +103,7 @@ impl PageMapper {
             // `map_to` updates the page-table hierarchy so that `page` resolves
             // to `frame`. If intermediate page tables are missing, it uses the
             // frame allocator to create them.
-            self._inner
+            self.page_table
                 .map_to(page, frame, flags, boot_info_frame_allocator)
                 .expect("map_to failed")
         };
@@ -109,4 +114,186 @@ impl PageMapper {
         // mapping we just installed.
         flush.flush();
     }
+
+    /// Maps one 4 KiB virtual page to a caller-selected physical frame.
+    ///
+    /// The target frame comes from `phys_addr_raw`. The frame allocator is
+    /// used only if `map_to` needs to create additional page tables.
+    /// Caller-supplied flags are passed through unchanged, including the
+    /// access permissions and cache attributes needed for an MMIO mapping.
+    ///
+    /// # Errors
+    /// Returns the supplied address if either page/frame start is not aligned
+    /// to 4 KiB. Mapping failures preserve the underlying `MapToError`.
+    ///
+    /// # Panics
+    /// Panics if a raw address is rejected by `VirtAddr::new` or `PhysAddr::new`.
+    /// Invalid-address errors are separate from the alignment errors returned
+    /// by this method.
+    ///
+    /// # Safety
+    /// The caller must ensure the new mapping and permissions preserve the
+    /// validity and aliasing requirements of all live Rust references.
+    /// Cache attributes must be appropriate for the physical resource and
+    /// compatible with other mappings of the same physical memory.
+    pub unsafe fn map_physical_page(
+        &mut self,
+        virt_addr_raw: u64,
+        phys_addr_raw: u64,
+        flags: PageTableFlags,
+        frame_allocator: &mut BootInfoFrameAllocator,
+    ) -> Result<(), MapPhysicalPageError> {
+        let virt_addr: VirtAddr = VirtAddr::new(virt_addr_raw);
+        // Require an exact page start. An address with an offset inside the
+        // page returns an error carrying that address, rather than rounding
+        // down and creating a mapping at a different virtual address.
+        let page: Page<Size4KiB> = Page::from_start_address(virt_addr)
+            .map_err(|_| UnalignedVirtualAddress(virt_addr_raw))?;
+
+        // Require an exact physical frame start as well. Constructing this
+        // frame descriptor neither allocates target RAM nor accesses the NIC.
+        // Both alignment checks finish before `map_to` changes page tables.
+        let phys_frame: PhysFrame = PhysFrame::from_start_address(PhysAddr::new(phys_addr_raw))
+            .map_err(|_| UnalignedPhysicalAddress(phys_addr_raw))?;
+
+        let flush = unsafe {
+            // Connect `page` to `phys_frame` using the caller's flags.
+            // Only missing page tables are allocated through `frame_allocator`.
+            // SAFETY: the caller of this unsafe method must uphold the mapping
+            // validity, aliasing, and cache-policy contract documented above.
+            self.page_table
+                .map_to(page, phys_frame, flags, frame_allocator)
+                .map_err(MappingFailed)?
+        };
+
+        // The CPU caches recent virtual->physical translations in the TLB
+        // (Translation Lookaside Buffer). After changing the page tables, we
+        // must invalidate the stale cached entry so future accesses use the new
+        // mapping we just installed.
+        flush.flush();
+        Ok(())
+    }
+
+    /// Looks up which physical address a virtual address currently maps to.
+    ///
+    /// This walks the active page tables in software, the same way the CPU
+    /// does on a TLB miss (level 4 -> 3 -> 2 -> 1). It only reads page-table
+    /// entries: no mapping is changed and the target memory is not accessed.
+    ///
+    /// Returns `None` if any level has no present entry (unmapped). Returns
+    /// `Some(phys)` including the offset within the page, so the result works
+    /// for any address, not only page starts. Huge pages (2 MiB / 1 GiB) are
+    /// handled as well.
+    ///
+    /// # Panics
+    /// Panics if `virt_addr_raw` is not canonical (rejected by `VirtAddr::new`).
+    pub fn virt_to_phys(&self, virt_addr_raw: u64) -> Option<u64> {
+        self.page_table
+            .translate_addr(VirtAddr::new(virt_addr_raw))
+            .map(|x| x.as_u64())
+    }
+
+    /// Looks up the final page-table entry that maps a virtual address.
+    ///
+    /// Walks the same L4 -> L3 -> L2 -> L1 path as `virt_to_phys`, and is
+    /// equally read-only, but returns more than the physical address: the
+    /// mapped frame (whose variant tells the page size: 4 KiB, 2 MiB or
+    /// 1 GiB), the offset inside that frame, and the flags of the entry
+    /// where the walk ended. For a huge page the walk stops early (at L2 for
+    /// 2 MiB, at L3 for 1 GiB), so `flags` are that level's entry flags.
+    ///
+    /// This is what tells us how an existing mapping was created, for
+    /// example whether the bootloader's direct map of the NIC has the
+    /// cache-control bits (`NO_CACHE` = PCD, `WRITE_THROUGH` = PWT) set.
+    ///
+    /// # Errors
+    /// `NotMapped` if some level has no present entry. `InvalidFrameAddress`
+    /// if an entry points to a physical address that is not a valid frame.
+    ///
+    /// # Panics
+    /// Panics if `virt_addr_raw` is not canonical (rejected by `VirtAddr::new`).
+    pub fn look_up_mapping(&self, virt_addr_raw: u64) -> Result<MappingInfo, LookupError> {
+        // Convert the x86_64 crate's result into this module's own types,
+        // so callers do not depend on `TranslateResult` directly.
+        match self.page_table.translate(VirtAddr::new(virt_addr_raw)) {
+            TranslateResult::Mapped {
+                frame,
+                offset,
+                flags,
+            } => Ok(MappingInfo {
+                frame,
+                offset,
+                flags,
+            }),
+            TranslateResult::NotMapped => Err(LookupError::NotMapped),
+            TranslateResult::InvalidFrameAddress(_) => Err(LookupError::InvalidFrameAddress),
+        }
+    }
+
+    pub fn update_flags(
+        &mut self,
+        virt_addr_raw: u64,
+        flags: PageTableFlags,
+    ) -> Result<(), UpdateFlagsError> {
+        let virt_addr: VirtAddr = VirtAddr::new(virt_addr_raw);
+        let page: Page<Size2MiB> = Page::containing_address(virt_addr);
+
+        let flush = unsafe {
+            self.page_table
+                .update_flags(page, flags)
+                .map_err(|_| UpdateFlagsError::UpdateFailed)?
+        };
+
+        flush.flush();
+        Ok(())
+    }
+}
+
+/// Failures while mapping a caller-selected physical frame.
+#[derive(Debug)]
+pub enum MapPhysicalPageError {
+    /// The virtual address is not a 4 KiB page start.
+    /// Preserve the supplied address for diagnostic logging.
+    UnalignedVirtualAddress(u64),
+
+    /// The physical address is not a 4 KiB frame start.
+    UnalignedPhysicalAddress(u64),
+
+    /// Preserve the mapper's failure, such as an existing mapping
+    /// or insufficient frames for additional page tables.
+    MappingFailed(MapToError<Size4KiB>),
+}
+
+/// The final page-table entry found for a virtual address.
+#[derive(Debug)]
+pub struct MappingInfo {
+    /// The physical frame the entry points to. Its variant
+    /// (`Size4KiB` / `Size2MiB` / `Size1GiB`) is the page size, so a huge
+    /// page reports the start of the whole 2 MiB or 1 GiB frame.
+    pub frame: MappedFrame,
+
+    /// Byte offset of the looked-up address inside `frame`.
+    /// `frame` start + `offset` is the physical address `virt_to_phys` returns.
+    pub offset: u64,
+
+    /// Flags of the last entry in the walk (PRESENT, WRITABLE, NO_CACHE,
+    /// WRITE_THROUGH, HUGE_PAGE, ...). These, together with PAT and MTRR
+    /// state, decide the access permissions and memory type of the page.
+    pub flags: PageTableFlags,
+}
+
+/// Reasons a page-table walk did not reach a usable frame.
+#[derive(Debug)]
+pub enum LookupError {
+    /// Some level of the walk has no present entry: the address is unmapped.
+    NotMapped,
+
+    /// An entry points to a physical address that is not a valid frame
+    /// start for its page size (a corrupted or unexpected page table).
+    InvalidFrameAddress,
+}
+
+#[derive(Debug)]
+pub enum UpdateFlagsError {
+    UpdateFailed,
 }

@@ -1,6 +1,7 @@
 #![feature(abi_x86_interrupt)]
 #![no_std] // don't link the Rust standard library
 #![no_main] // disable all Rust-level entry points
+#![allow(dead_code)]
 
 extern crate alloc;
 
@@ -8,9 +9,11 @@ use crate::arch::x86_64::gdt::init_gdt;
 use crate::arch::x86_64::hlt_loop;
 use crate::arch::x86_64::interrupts::init_idt;
 use crate::arch::x86_64::pci::{
-    is_memory_bar, memory_bar_address_type, memory_bar_base_address, scan_pci_bus, PciDeviceConfig,
+    is_memory_bar, memory_bar_address_type, memory_bar_base_address, scan_pci_bus, BarAddressType,
+    PciDeviceConfig,
 };
 use crate::arch::x86_64::pic::init_pics;
+use crate::drivers::e1000::E1000;
 use crate::memory::{init_heap, BootInfoFrameAllocator, PageMapper, PhysicalMemoryOffest};
 use crate::task::executor::btree_map_executor::BTreeMapExecutor;
 use crate::task::{sample_async_task1, sample_async_task3, Task};
@@ -18,7 +21,7 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 use bootloader::{entry_point, BootInfo};
 use core::panic::PanicInfo;
-use x86_64::structures::paging::FrameAllocator;
+use x86_64::structures::paging::{FrameAllocator, PageTableFlags};
 
 // `entry_point!` generates the `_start` symbol with the ABI expected by the
 // bootloader and passes startup information as `&'static BootInfo`.
@@ -77,12 +80,107 @@ fn kernel_main(boot_info: &'static BootInfo) -> ! {
             let nic_bar0: u32 = network_device_option.read_bar0();
 
             serial_println!(
-                "NIC BAR0: {:#010x}, memory={}, base_address={:#010x}, bit_type={:?}",
+                "NIC BAR0: {:#010x}, memory={}",
                 nic_bar0,
                 is_memory_bar(nic_bar0),
-                memory_bar_base_address(nic_bar0),
-                memory_bar_address_type(nic_bar0),
             );
+
+            let nic_mmio_phys: u64;
+            match memory_bar_address_type(nic_bar0) {
+                Ok(BarAddressType::Bit32) => {
+                    // A 32-bit memory BAR holds the whole base address in
+                    // this one word. Widen it to u64 losslessly because
+                    // paging APIs take 64-bit physical addresses.
+                    nic_mmio_phys = u64::from(memory_bar_base_address(nic_bar0));
+                    serial_println!("NIC MMIO phys: {:#018x}", nic_mmio_phys);
+                }
+                Ok(BarAddressType::Bit64) => {
+                    // The upper 32 bits live in BAR1 (config offset 0x14),
+                    // so BAR0 alone is an incomplete address.
+                    panic!("NIC BAR0 is a 64-bit memory BAR; reading BAR1 is not supported yet");
+                }
+                Err(e) => {
+                    // An I/O BAR or an unsupported memory type encoding must
+                    // not be mapped as MMIO. The panic handler prints `e`.
+                    panic!("NIC BAR0 is not a usable memory BAR: {:?}", e);
+                }
+            }
+
+            // The bootloader's `map_physical_memory` feature maps physical
+            // memory at `physical_memory_offset` (a direct map). Check whether
+            // that direct map already reaches the NIC's MMIO address:
+            // - Some(phys): a second (alias) mapping of the NIC registers
+            //   already exists, created with normal cacheable attributes.
+            // - None: no alias exists at that address in the direct map.
+            // The alias exists, so we reuse it and make it uncached below.
+            let nic_direct_map_virt: u64 = physical_memory_offset.as_u64() + nic_mmio_phys;
+            let nic_direct_map_phys = page_mapper.virt_to_phys(nic_direct_map_virt);
+            // `virt_to_phys` returns a plain u64, and `{:?}` would print it in
+            // decimal. Unwrap the Option here so the address prints in hex.
+            match nic_direct_map_phys {
+                Some(phys) => {
+                    serial_println!(
+                        "NIC direct-map alias: virt={:#018x} -> phys={:#018x}",
+                        nic_direct_map_virt,
+                        phys
+                    );
+                }
+                None => {
+                    serial_println!(
+                        "NIC direct-map alias: virt={:#018x} -> not mapped",
+                        nic_direct_map_virt
+                    );
+                }
+            }
+
+            // Before: the direct map is for RAM, so expect WB (PWT/PCD clear).
+            let entry = page_mapper.look_up_mapping(nic_direct_map_virt);
+            serial_println!("{:?}", entry);
+
+            // Device registers must not be cached, or reads may return stale values.
+            // PCD + PWT select PAT index 3 = UC with the default PAT table.
+            // WRITABLE: later PRs write NIC registers.
+            // This is a 2 MiB huge page, so the whole 2 MiB becomes UC.
+            // OK on QEMU because this range is PCI MMIO with no RAM.
+            let mmio_flags = PageTableFlags::PRESENT
+                | PageTableFlags::WRITABLE
+                | PageTableFlags::NO_CACHE
+                | PageTableFlags::WRITE_THROUGH;
+            page_mapper
+                .update_flags(nic_direct_map_virt, mmio_flags)
+                .expect("failed to update flags");
+            serial_println!("Flags updated");
+
+            // After: PCD and PWT should be set.
+            let entry = page_mapper.look_up_mapping(nic_direct_map_virt);
+            serial_println!("{:?}", entry);
+
+            // SAFETY: the direct-map alias of BAR0 was made UC above and the
+            // direct map stays mapped for the kernel's lifetime.
+            let nic = unsafe { E1000::new(nic_direct_map_virt) };
+            serial_println!(
+                "NIC STATUS: {:#010x} link={} speed={} full_duplex={}",
+                nic.status(),
+                if nic.link_up() { "up" } else { "down" },
+                nic.speed_mbps(),
+                nic.full_duplex(),
+            );
+            match nic.mac_address() {
+                Some(m) => {
+                    serial_println!(
+                        "NIC MAC: {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
+                        m[0],
+                        m[1],
+                        m[2],
+                        m[3],
+                        m[4],
+                        m[5]
+                    );
+                }
+                None => {
+                    serial_println!("NIC MAC: not valid (RAH0.AV = 0)");
+                }
+            }
         }
         None => {
             serial_println!("No network device found.");
@@ -143,6 +241,7 @@ fn panic(info: &PanicInfo) -> ! {
 }
 
 mod arch;
+mod drivers;
 mod memory;
 mod serial;
 mod task;
