@@ -35,7 +35,7 @@
         <ul>
           <li>BAR0をデコードしてMMIOの物理アドレスを得る（I/O BAR・64-bit BARは明示的に拒否）</li>
           <li>ダイレクトマップに別名があるか・その属性を調べる</li>
-          <li>PCD/PWTを立てた新しいマッピングを作り、<code>STATUS</code>と<code>RAL0/RAH0</code>をvolatileで読む</li>
+          <li>PCD/PWTを立てたマッピング（新しく作るか、ダイレクトマップのフラグを書き換える）で、<code>STATUS</code>と<code>RAL0/RAH0</code>をvolatileで読む</li>
         </ul>
         <div class="terminal"><span class="dim">$ cargo run   # 期待するログの形（値は例）</span>
 [PCI] 00:03.0 vendor=0x8086 device=0x100e class=0x02
@@ -62,8 +62,8 @@ NIC MAC: 52:54:00:12:34:56</div>
           <li data-title="L4 → L3 → L2 → L1 のページウォーク" data-detail="仮想アドレスの bit47..39 がL4の添字、38..30がL3、29..21がL2、20..12がL1、11..0がページ内オフセット。各テーブルは512個×8バイト=4 KiBで、エントリが次のテーブルの物理アドレスを指す。TLBミス時にCPU（MMU）がハードウェアでこれを行い、<code>translate_addr()</code>はそれをソフトウェアで<strong>読むだけ</strong>で再現する。2 MiBページならL2で、1 GiBページならL3で止まる。">L4→L1をたどる</li>
           <li data-title="ダイレクトマップに別名があるか" data-detail="bootloaderの<code>map_physical_memory</code>機能で、<code>仮想 = 物理 + physical_memory_offset</code> という対応があらかじめ作られている。確かめたいのは、この対応がNICのMMIO番地まで含んでいるかどうか。含んでいれば、<code>offset + BAR0</code> が<strong>既に存在する別名（alias）</strong>になる。いまの<code>virt_to_phys(nic_direct_map_virt)</code>はこれを確かめている。">ダイレクトマップの別名</li>
           <li data-title="PTEのフラグでメモリ型を確かめる" data-detail="<code>look_up_mapping()</code>は最後のエントリのflagsを返す。注目はPWT(bit3)・PCD(bit4)・PAT(bit7、hugeならbit12)。この3bitでPAT表の添字が決まり、メモリ型（WB/WT/UC-/UC）が決まる。ダイレクトマップは通常のRAM用なのでWB（キャッシュする）の可能性が高い。<strong>MMIOをWBで読むと、古い値を読んだり書き込みが遅れたりし得る</strong>。">PTEフラグを確かめる</li>
-          <li data-title="キャッシュしない新しいマッピングを作る" data-detail="MMIO用に未使用の仮想アドレスを選び、<code>map_physical_page(virt, BAR0, PRESENT|WRITABLE|NO_CACHE|WRITE_THROUGH|NO_EXECUTE)</code>で128 KiB分（4 KiB×32ページ）をマップする。物理フレームは<strong>割り当てない</strong>（既にNICが持っている番地だから）。frame allocatorは途中のテーブル作成にだけ使われる。">UCでマップする</li>
-          <li data-title="volatileでレジスタを読む" data-detail="<code>STATUS</code>（offset <code>0x0008</code>）でlinkと速度、<code>RAL0/RAH0</code>（<code>0x5400/0x5404</code>）でMACアドレス。コンパイラに読み書きを省略・統合させないため <code>read_volatile</code> を使う。volatileが保証するのは読み書きの命令を省かないことで、DMAの同期（PR-02以降）までは保証しない。">STATUS・MACを読む</li>
+          <li data-title="キャッシュしない新しいマッピングを作る" data-detail="MMIO用に未使用の仮想アドレスを選び、<code>map_physical_page(virt, BAR0, PRESENT|WRITABLE|NO_CACHE|WRITE_THROUGH|NO_EXECUTE)</code>で128 KiB分（4 KiB×32ページ）をマップする。物理フレームは<strong>割り当てない</strong>（既にNICが持っている番地だから）。frame allocatorは途中のテーブル作成にだけ使われる。ダイレクトマップに別名があるなら、その2 MiBページのフラグを<code>update_flags</code>でPCD|PWTにする方法でもよい（いまの<code>feature/nic</code>はこちら）。">UCでマップする</li>
+          <li data-title="volatileでレジスタを読む" data-detail="<code>STATUS</code>（offset <code>0x0008</code>）でlinkと速度、<code>RAL0/RAH0</code>（<code>0x5400/0x5404</code>）でMACアドレス。コンパイラに読み書きを省略・統合させないため <code>read_volatile</code> を使う。volatileが保証するのは読み書きの命令を省かないことで、DMAの同期（PR-02以降）までは保証しない。手順と理由は下の<a href=&quot;#read-steps&quot;>「MMIOレジスタを1つ読む手順」</a>に詳しく書いた。">STATUS・MACを読む</li>
         </ol>
         <div class="stage">
           <div class="stage-svg">
@@ -319,11 +319,81 @@ NIC MAC: 52:54:00:12:34:56</div>
       </div>
     </section>
 
+    <!-- ================= Reading one register, step by step ================= -->
+    <section class="pr-section" aria-labelledby="read-steps">
+      <div class="eyebrow">READING ONE REGISTER</div>
+      <h2 id="read-steps">MMIOレジスタを1つ読む手順（STATUSの例）</h2>
+      <p class="sub">BAR0の値からSTATUSの値を得るまでを7つの手順に分ける。各手順に「何をする」と「なぜ」を分けて書いた。</p>
+      <ol class="why-steps">
+        <li class="card">
+          <h3>BAR0の値から物理アドレスを取り出す</h3>
+          <p><span class="label what">何をする</span>PCI configuration space の offset <code>0x10</code>（BAR0）を読み、下位4bitを <code>&amp; 0xFFFF_FFF0</code> で落とす。残った値がNICのレジスタ領域（128 KiB）の先頭の物理アドレスになる。QEMUの例では <code>0xfebc_0000</code>。</p>
+          <p><span class="label why">なぜ</span>レジスタ領域をどの物理アドレスに置くかはOSが決めるのではなく、起動時にファームウェアがPCIデバイスに割り当て、デバイスがBARで知らせる。OSはBARを読んで場所を知るしかない。下位4bitはメモリBARかI/O BARか、32bitか64bitかなどを示す属性なので、アドレスの計算には使えない。</p>
+        </li>
+        <li class="card">
+          <h3>読みたいレジスタのoffsetを仕様書で調べる</h3>
+          <p><span class="label what">何をする</span>Intel 8254x Software Developer's Manual のレジスタ一覧で、STATUS（Device Status Register）のoffsetが <code>0x00008</code> であることを確かめる。STATUSの物理アドレスは <code>BAR0 + 0x0008</code> になる。</p>
+          <p><span class="label why">なぜ</span>e1000のレジスタはレジスタ領域の先頭から決まったバイト位置に並んでいる。構造体のフィールドの位置が先頭からのoffsetで決まるのと同じ考え方で、「先頭アドレス + offset」がそのレジスタのアドレスになる。<code>0x0008</code> は計算で求める値ではなく、仕様書で決まっている値だ。先頭の <code>0x0000</code> にCTRL（4バイト）があり、<code>0x0004</code> はこのPRでは使わない。各レジスタは32bit（4バイト）なので、offsetは必ず4の倍数になる。</p>
+        </li>
+        <li class="card">
+          <h3>物理アドレスをCPUが使える仮想アドレスにする</h3>
+          <p><span class="label what">何をする</span>BAR0に対応する仮想アドレス（以下 <code>base</code>）を用意し、その属性をキャッシュしない UC にする。方法は次の2つで、どちらでもよい。</p>
+          <ul>
+            <li>(a) ダイレクトマップの別名を使う：<code>base = physical_memory_offset + BAR0</code>。その仮想アドレスを含む2 MiBのhugeページのフラグを <code>update_flags</code> で <code>PRESENT | WRITABLE | NO_CACHE | WRITE_THROUGH</code> にする。いまの <code>feature/nic</code> はこの方法。</li>
+            <li>(b) 専用のマッピングを作る：未使用の仮想アドレスを選び、<code>map_physical_page</code> で4 KiB × 32ページをBAR0からの物理アドレスにマップする。</li>
+          </ul>
+          <p><span class="label why">なぜ</span>ロングモードでは、CPUのload/storeは全て仮想アドレスを使う。物理アドレスの <code>0xfebc_0008</code> をそのままポインタにすると、CPUはそれを仮想アドレスとしてページテーブルで変換するので、無関係なページを読むかpage faultになる。属性をUCにするのは、WB（キャッシュする）のままだとキャッシュに残った古い値を読んだり、書き込みがまとめられたり遅れたりして、読み書きがそのままNICに届かないため。</p>
+          <p class="note">(a)では2 MiBページ全体がUCになる。QEMUではこの範囲がPCIのMMIO領域でRAMを含まないので問題ないが、この前提はコードのコメントに残しておく。</p>
+        </li>
+        <li class="card">
+          <h3>32bitの生ポインタを作る</h3>
+          <p><span class="label what">何をする</span><code>(base + 0x0008) as *const u32</code> で、STATUSを指す生ポインタを作る。</p>
+          <p><span class="label why">なぜ</span>型を <code>u32</code> にするのは、e1000のレジスタが32bit幅で、4バイト境界にそろった1回の32bitアクセスで読むことになっているから。<code>u8</code> で4回に分けたり、<code>u64</code> で隣のレジスタとまとめて読んだりはしない。参照（<code>&amp;u32</code>）ではなく生ポインタにするのは、参照を作るとコンパイラがその先を普通のメモリとして扱ってよいと判断し、読み込みを先に行ったり省いたりできるから。MMIOでは読む回数とタイミングに意味がある。</p>
+        </li>
+        <li class="card">
+          <h3><code>core::ptr::read_volatile</code> で読む</h3>
+          <p><span class="label what">何をする</span>メモリ（ここではレジスタ）を読む関数は <code>core::ptr::read_volatile(ptr)</code>。書くときは <code>core::ptr::write_volatile(ptr, value)</code> を使う。どちらも <code>unsafe</code> ブロックの中で呼び、<code>SAFETY</code> コメントに安全だと言える理由を書く。</p>
+          <p><span class="label why">なぜ</span>普通の読み込み（<code>*ptr</code>）は「プログラムが書かない限りメモリの値は変わらない」という前提で最適化される。同じアドレスを2回読めば1回にまとめられ、結果を使わなければ読み込み自体が消されることもある。NICのレジスタはNIC自身が書き換えるうえ、ICRのように読むとクリアされるレジスタもある。<code>read_volatile</code> を使うと、コンパイラはその読み込みを消したり、まとめたり、ほかのvolatileアクセスと順番を入れ替えたりしない。</p>
+          <p><span class="label why">なぜ unsafe</span>そのアドレスがマップ済みで、4バイト境界にそろっていて、本当にNICのレジスタであることを、コンパイラは確かめられない。保証するのはプログラマなので、どこでマップしたか、属性は何か、領域の大きさはいくつかを <code>SAFETY</code> コメントに書く。</p>
+<pre class="code">// STATUS lives at byte offset 0x0008 from the start of the e1000
+// register block (8254x SDM register list). `base` is the VIRTUAL
+// address that corresponds to BAR0 (step 3), not the BAR0 value: in long
+// mode every load is translated through the page tables, so using the
+// physical address as a pointer would read an unrelated page or fault.
+const STATUS: u64 = 0x0008;
+
+// One aligned 32-bit load: every e1000 register is 32 bits wide, so the
+// pointer type is *const u32 and the offset is a multiple of 4. A raw
+// pointer, not &u32, so the compiler never treats this as normal memory.
+let status_ptr = (base + STATUS) as *const u32;
+
+// SAFETY: base..base+128 KiB maps the NIC's BAR0 region with
+// PRESENT|WRITABLE|PCD|PWT (uncached) for the whole kernel lifetime,
+// and STATUS is a 4-byte aligned register offset inside that region.
+// read_volatile keeps this exact load: the NIC updates STATUS on its own,
+// so the compiler must not drop, merge or reuse an earlier value.
+// It does NOT order the load against the NIC's DMA writes (PR-02/03).
+let status: u32 = unsafe { core::ptr::read_volatile(status_ptr) };</pre>
+          <p class="note">関数の形にまとめた例は下の実装のヒント4にある。</p>
+        </li>
+        <li class="card">
+          <h3>読んだ値のビットを解釈する</h3>
+          <p><span class="label what">何をする</span>STATUSのbit0 FD（全二重）、bit1 LU（link up）、bit7..6 SPEED（速度）を取り出して表示する。</p>
+          <p><span class="label why">なぜ</span>レジスタは1つの32bit値に、複数の状態をビット単位で詰めている。値を16進でそのまま表示しても、linkが上がっているかは分からない。上の「STATUSを読む」ツールに自分のログの値を入れると、各ビットの意味を確かめられる。</p>
+        </li>
+        <li class="card">
+          <h3>MACアドレスはRAL0とRAH0を読んで組み立てる</h3>
+          <p><span class="label what">何をする</span>RAL0（<code>0x5400</code>）とRAH0（<code>0x5404</code>）を手順4〜5と同じ方法で読む。RAH0のbit31（AV）が1であることを確かめてから、RAL0の4バイトとRAH0の下位2バイトを、最下位バイトから順に並べる。</p>
+          <p><span class="label why">なぜ</span>MACアドレスは48bitで、32bitのレジスタ1つには入らない。そのため下位32bitをRAL0に、残りの16bitをRAH0の下位16bitに置いている。レジスタの値はlittle-endianで、RAL0の最下位バイトがMACアドレスの先頭バイトになる。AVはこの受信アドレスが有効かどうかを示すビットで、0のときは中身をMACアドレスとして使えない。上の「RAL0 / RAH0 から MAC を組み立てる」ツールで、組み立て方を確かめられる。</p>
+        </li>
+      </ol>
+    </section>
+
     <!-- ================= Hints ================= -->
     <section class="pr-section" aria-labelledby="hints">
       <div class="eyebrow">YOUR TURN · HINTS</div>
       <h2 id="hints">実装のヒント（必要なところだけ開く）</h2>
-      <p class="sub">いまの <code>feature/nic</code> は「別名があるか・その属性は」を確かめるところまで来ている。残りはUCのマッピングを作ってレジスタを読むことだけ。</p>
+      <p class="sub">いまの <code>feature/nic</code> は、ダイレクトマップの別名を含む2 MiBページを <code>update_flags</code> でPCD|PWT（UC）にするところまで来ている。残りはSTATUSとRAL0/RAH0を <code>read_volatile</code> で読むことだけ（<a href="#read-steps">読む手順</a>）。</p>
 
       <ul class="files card">
         <li><code>src/arch/x86_64/pci.rs</code><span>BAR0のデコードは済み。64bit BARなら <code>read_bar1()</code>（offset <code>0x14</code>）で上位32bitを足す <span class="badge edit">任意</span></span></li>
@@ -377,7 +447,7 @@ fn read_reg(base: u64, offset: usize) -> u32 {
         <div class="card"><h3>このPRでやらないこと</h3><ul>
           <li>NICのリセット・送受信（PR-03以降）</li>
           <li>DMAバッファ（PR-02）</li>
-          <li>direct mapの属性書き換え・hugeページ分割</li>
+          <li>hugeページの分割（2 MiBページを4 KiBに分けてNICの部分だけUCにすること）</li>
           <li>BAR sizing・64bit BARの完全対応（拒否してログでよい）</li>
         </ul></div>
       </div>
