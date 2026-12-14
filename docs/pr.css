@@ -193,3 +193,8 @@ details.hint > div { padding:0 16px 14px 34px; font-size:14px; }
   .step-list button { white-space:nowrap; }
   .files li { grid-template-columns:1fr; gap:2px; }
 }
+
+/* history.html: PR cards that record what was already verified. */
+.pr-card .verify.seen:before { content:'確かめたこと · '; }
+.pr-card .files { font-size:12px; color:var(--muted); font-family:var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace); overflow-wrap:anywhere; }
+.pr-card .pr-code a { color:inherit; }

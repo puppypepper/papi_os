@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="papi_osのこれまでの実装を、PRのまとまりごとに振り返る。起動・例外・割り込み・ページング・ヒープ・PCI・async・NICのレジスタまで。">
+  <meta name="theme-color" content="#f4f6fa">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <title>これまでの実装 / papi_os</title>
+  <script src="roadmap-theme.js"></script>
+  <link rel="stylesheet" href="roadmap.css">
+  <link rel="stylesheet" href="pr.css">
+  <link rel="stylesheet" href="glossary-drawer.css">
+  <script src="glossary-data.js" defer></script>
+  <script src="glossary-drawer.js" defer></script>
+  <script src="pr.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#content">本文へ</a>
+  <header class="topbar">
+    <a class="brand" href="./"><span class="brand-mark" aria-hidden="true">p_</span>papi_os<span class="brand-sub"> / learning lab</span></a>
+    <nav aria-label="関連ページ"><a href="./">学習ロードマップ</a><a href="history.html" aria-current="page">これまでの実装</a><a href="pr-roadmap.html">PRロードマップ</a><a href="./#glossary">用語集</a><a href="boot-and-bus.html">Boot Datasheet</a><a href="https://github.com/puppypepper/papi_os">GitHub</a><label class="theme-control"><span class="sr-only">表示テーマ</span><select id="theme-select"><option value="system">OSに合わせる</option><option value="light">ライト</option><option value="dark">ダーク</option></select></label></nav>
+  </header>
+
+  <main id="content" class="pr-main">
+    <section class="pr-hero">
+      <div>
+        <div class="eyebrow"><span class="tiny-square" aria-hidden="true"></span> HISTORY · 2024-09 → 2026-12</div>
+        <h1>文字を出すところから<br><span>NICのレジスタ</span>まで。</h1>
+        <p class="lede">PRロードマップは「これから作るもの」の地図。このページは逆に、<strong>もう作ったもの</strong>をPRのまとまりごとに振り返る。章の順番は <code>kernel_main</code> の中で処理が走る順番とほぼ同じなので、上から読むと起動の流れも追える。</p>
+        <div class="chips"><span class="chip">コードのPR: #1〜#27</span><span class="chip">PR以前の直接コミット: 第1〜2章</span><span class="chip now">次: PR-02 DMA用メモリ</span></div>
+      </div>
+      <aside class="done-card">
+        <h2>いまのpapi_osでできること</h2>
+        <ul>
+          <li>シリアルとVGAに文字を出す。例外が起きたらハンドラでログを出す</li>
+          <li>タイマーとキーボードの割り込みを受ける</li>
+          <li>物理フレームを確保し、ページをマップし、<code>Box</code>/<code>Vec</code> を使う</li>
+          <li>PCIバスからNICを見つけ、レジスタを読んでMACとlink状態を出す</li>
+          <li>async タスクを動かし、やることがなければ <code>hlt</code> で待つ</li>
+        </ul>
+        <div class="terminal"><span class="dim">$ cargo run   # 起動ログの抜粋（PR-01 マージ時点）</span>
+physical memory offset: 0x0000018000000000
+NIC BAR0: 0xfebc0000, memory=true
+NIC STATUS: 0x80080783 link=up speed=1000 full_duplex=true
+NIC MAC: 52:54:00:12:34:56
+Box: 1
+kernel booted</div>
+      </aside>
+    </section>
+
+    <section class="pr-section" aria-labelledby="map">
+      <div class="eyebrow">KERNEL MAP</div>
+      <h2 id="map">9つの章で、どの部品がいつ増えたかを見る</h2>
+      <p class="sub">上段がハードウェア、中段がpapi_osのモジュール。各章で増えた部品と、その部品がハードウェアのどこに触るかを色と矢印で示す。下の帯は章の進み具合。</p>
+      <div class="stepper" data-stepper>
+        <ol class="step-list">
+          <li data-title="第1章 起動して文字を出す（PR以前・2024-09〜）" data-detail="bootloader（0.9）がlong modeに切り替え、ページングを有効にした状態で <code>kernel_main(boot_info)</code> を呼ぶ。最初の出力先は2つ。<strong>VGAテキストバッファ</strong>は物理 <code>0xb8000</code> にある80×25のマスで、1文字は「ASCII 1バイト＋色 1バイト」。<code>volatile</code> で書かないと、コンパイラが「誰も読まない書き込み」として消してしまう。<strong>シリアル（COM1）</strong>はI/Oポート <code>0x3F8</code> のUARTで、QEMUの <code>-serial stdio</code> でターミナルに出る。<code>serial_println!</code> はこのシリアルに書く。やることがなくなったら <code>hlt_loop</code> でCPUを止めて待つ。<br>確かめたこと: <code>hello from serial</code> がターミナルに出る。">1 起動と出力</li>
+          <li data-title="第2章 CPU例外・GDT・TSS（PR以前・〜2026-04-05）" data-detail="<strong>IDT</strong>（割り込みディスクリプタテーブル）に、breakpoint（#BP, vector 3）・page fault（#PF, 14）・double fault（#DF, 8）のハンドラを登録し、<code>lidt</code> でCPUに場所を教える。double faultはスタックが壊れたときにも起きるので、そのまま同じスタックでハンドラを呼ぶとさらに失敗する。そこで<strong>GDT</strong>に<strong>TSS</strong>を載せ、TSSの<strong>IST</strong>（割り込みスタック表）0番に20 KiBの専用スタックを置く。double faultのIDTエントリに <code>set_stack_index(0)</code> を付けると、CPUがそのスタックへ自動で切り替える。<code>init_gdt()</code> を <code>init_idt()</code> より先に呼ぶのはこのため。<br>確かめたこと: <code>int3</code> でbreakpointハンドラのログが出て、処理が続く。">2 例外とGDT</li>
+          <li data-title="第3章 外部割り込み: PICとタイマーとキーボード（#1〜#3・2026-04）" data-detail="8259 <strong>PIC</strong>は2個つながっていて（master/slave）、電源投入時のIRQ番号0〜15はCPU例外の番号と重なる。そこで初期化コマンド（ICW1 = <code>0x11</code>）を送り、IRQ0〜7をvector <strong>32〜39</strong>、IRQ8〜15を<strong>40〜47</strong>にずらす（リマップ）。最初は <code>pic8259</code> crateを使い、あとで自前の <code>ChainedPics</code> に置き換えた（#1）。IRQ0（タイマー）→ vector 32、IRQ1（キーボード）→ vector 33。ハンドラの最後でPICへ <strong>EOI</strong>（<code>0x20</code>）を送らないと、次の割り込みが来ない。キーボードはポート <code>0x60</code> からスキャンコードを読む（#3）。#2 はPICの説明コメント。<br>確かめたこと: タイマーのtick数が一定間隔でログに出る。キーを押すとスキャンコードが出る。">3 割り込み</li>
+          <li data-title="第4章 物理メモリとページング（#4〜#9・2026-04〜05）" data-detail="bootloaderが渡す<strong>メモリマップ</strong>を表示し、どの物理範囲が Usable かを確かめた（#4）。<code>BootInfoFrameAllocator</code> は Usable 領域から4 KiBの<strong>物理フレーム</strong>を先頭から順に1枚ずつ返す。bootloaderは物理メモリ全体を <code>physical_memory_offset</code> だけずらした仮想アドレスにマップしている（<strong>ダイレクトマップ</strong>）ので、「仮想 = 物理 + offset」で物理メモリにある<strong>ページテーブル</strong>を読み書きできる。<code>PageMapper</code> はCR3が指すL4から始まるページテーブルを包み、<code>map_page</code> で仮想ページに新しいフレームをつなぐ（#5〜#7）。#8〜#9 で <code>memory/</code> 以下の3ファイルに分けた。<br>確かめたこと: <code>0x4444_4444_0000</code> をマップして値を書き、同じ値が読める。">4 ページング</li>
+          <li data-title="第5章 カーネルヒープ（#10・2026-05-20）" data-detail="仮想アドレス <code>0x5555_0000_0000</code> から100 KiB（4 KiB × 25ページ）を <code>init_heap</code> でマップする。1ページごとに frame allocator からフレームをもらい、page mapper でつなぐ。その範囲を <code>linked_list_allocator</code> に渡し、<code>#[global_allocator]</code> として登録した。これで <code>alloc</code> crate の <code>Box</code> / <code>Vec</code> / <code>BTreeMap</code> / <code>Arc</code> が使える。ヒープは<strong>仮想的に</strong>連続しているだけで、裏の物理フレームが隣り合う保証はない。PR-02でDMAバッファをヒープから取らない理由はここにある。<br>確かめたこと: <code>Box::new(1)</code> が成功し、<code>Box: 1</code> が出る。">5 ヒープ</li>
+          <li data-title="第6章 PCIバスを走査する（#11, #14, #15・2026-07〜10）" data-detail="PCIデバイスの情報（<strong>コンフィグ空間</strong>）は、I/Oポート <code>0xCF8</code>（CONFIG_ADDRESS）に「bus/device/function/offset」を書き、<code>0xCFC</code>（CONFIG_DATA）から32bitを読んで取り出す。bus 0〜255 × device 0〜31 × function 0〜7 を総当たりし、Vendor IDが <code>0xFFFF</code> なら「そこには何もない」。#11 で走査を作り、#14 で見つかったデバイスを <code>PciDeviceConfig</code> の <code>Vec</code> として返す形にした（第5章のヒープが前提）。class <code>0x02</code> がネットワークコントローラ。#15 で起動からPCIまでの流れを <a href=&quot;boot-and-bus.html&quot;>Boot Datasheet</a> にまとめ、GitHub Pagesへの公開も始めた。<br>確かめたこと: QEMUのe1000（vendor <code>0x8086</code>, device <code>0x100E</code>）が一覧に出る。">6 PCI</li>
+          <li data-title="第7章 async タスクとexecutor（#12・2026-09-20）" data-detail="<code>Task</code> は <code>Pin&lt;Box&lt;dyn Future&gt;&gt;</code> と <code>TaskId</code> を持つ。最初の <code>SimpleExecutor</code> は何もしない <strong>dummy waker</strong> で全タスクを順に poll し続ける。次の <code>BTreeMapExecutor</code> は、タスクを <code>BTreeMap&lt;TaskId, Task&gt;</code> に置き、<strong>Waker</strong> が起こしたタスクのIDだけを待ち行列から取り出して poll する。行列が空なら <code>sleep_if_idle</code> で割り込みを止めてから確認し、<code>sti; hlt</code> を続けて実行する。こうすると「空を確認した直後に割り込みが来て、起こす合図を取りこぼす」ことがない。PR-05で、NICの割り込みからこのWakerを呼ぶ予定。<br>確かめたこと: task1 が <code>SampleYield</code> で Pending を返している間に task3 が最後まで進み、そのあと task1 も終わる。全部終わるとCPUはhltで止まる。">7 async</li>
+          <li data-title="第8章 NICのBAR0を読む（#14, #22・2026-10〜12）" data-detail="PCIコンフィグ空間のoffset <code>0x10</code> が <strong>BAR0</strong>（ベースアドレスレジスタ）。bit0が0ならメモリBAR、1ならI/O BAR。メモリBARのbit2..1が <code>00</code> なら32bit、<code>10</code> なら64bit（上位32bitはBAR1にある）。下位4bitはフラグなので、<code>&amp; !0xF</code> で消すと物理アドレスになる。#14 でBAR0の値を読み出すところまで作り、#22 で <code>is_memory_bar</code>、<code>memory_bar_base_address</code>、<code>memory_bar_address_type</code> を追加して、BARの種類を判定できるようにした。<br>確かめたこと: <code>NIC BAR0: 0xfebc0000, memory=true</code>。">8 BAR0</li>
+          <li data-title="第9章 PR-01 NICのレジスタを読む（#27・2026-12-13）" data-detail="BAR0の物理アドレス <code>0xfebc0000</code> はダイレクトマップの範囲に入っているので、<code>physical_memory_offset + BAR0</code> の仮想アドレスがすでにある。ただしRAM向けのマップなのでキャッシュ有効（WB）。<code>look_up_mapping</code> でエントリを確かめ、<code>update_flags</code> で <strong>PCD | PWT</strong> を立てて <strong>UC</strong>（キャッシュしない）にした。2 MiBの巨大ページごとUCになるが、QEMUではその範囲にRAMがないので問題ない。読み出しは <code>drivers/e1000.rs</code> の <code>E1000::read_reg</code> に集め、<code>read_volatile</code> で32bitずつ読む。STATUS（<code>0x0008</code>）からlinkと速度、RAL0/RAH0（<code>0x5400</code>/<code>0x5404</code>）からMACを組み立てる。詳しくは <a href=&quot;pr-01-nic-mmio.html&quot;>PR-01の説明ページ</a>。<br>確かめたこと: <code>NIC MAC: 52:54:00:12:34:56</code>、<code>link=up speed=1000</code>。">9 PR-01</li>
+        </ol>
+        <div class="stage">
+          <div class="stage-svg">
+            <svg viewBox="0 0 960 450" role="img" aria-labelledby="hist-title">
+              <title id="hist-title">ハードウェアとpapi_osのモジュールの対応と、章ごとに増えた部品</title>
+              <defs><marker id="ahh" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="context-stroke"/></marker></defs>
+
+              <!-- hardware row (always visible) -->
+              <text x="30" y="28" class="svg-title">ハードウェア</text>
+              <rect x="30" y="40" width="170" height="56" rx="6" class="svg-box"/><text x="42" y="62" class="svg-label">CPU</text><text x="42" y="82" class="svg-small">GDT/TSS · IDT · CR3</text>
+              <rect x="220" y="40" width="160" height="56" rx="6" class="svg-box"/><text x="232" y="62" class="svg-label">8259 PIC ×2</text><text x="232" y="82" class="svg-small">IRQ0 timer · IRQ1 key</text>
+              <rect x="400" y="40" width="160" height="56" rx="6" class="svg-box"/><text x="412" y="62" class="svg-label">RAM</text><text x="412" y="82" class="svg-small">物理フレーム · 表</text>
+              <rect x="580" y="40" width="170" height="56" rx="6" class="svg-box"/><text x="592" y="62" class="svg-label">PCI · NIC (e1000)</text><text x="592" y="82" class="svg-small">0xCF8/0xCFC · BAR0</text>
+              <rect x="770" y="40" width="160" height="56" rx="6" class="svg-box"/><text x="782" y="62" class="svg-label">VGA · COM1</text><text x="782" y="82" class="svg-small">0xb8000 · 0x3F8</text>
+
+              <!-- module row (outlines always visible) -->
+              <text x="30" y="156" class="svg-title">papi_os のモジュール</text>
+              <rect x="30" y="170" width="170" height="46" rx="4" class="svg-box"/><text x="42" y="198" class="svg-label">arch/gdt.rs</text>
+              <rect x="30" y="232" width="170" height="46" rx="4" class="svg-box"/><text x="42" y="260" class="svg-label">arch/interrupts.rs</text>
+              <rect x="220" y="170" width="160" height="46" rx="4" class="svg-box"/><text x="232" y="198" class="svg-label">arch/pic.rs</text>
+              <rect x="220" y="232" width="160" height="46" rx="4" class="svg-box"/><text x="232" y="260" class="svg-label">task/executor</text>
+              <rect x="400" y="170" width="160" height="46" rx="4" class="svg-box"/><text x="412" y="198" class="svg-label">frame_allocator</text>
+              <rect x="400" y="232" width="160" height="46" rx="4" class="svg-box"/><text x="412" y="260" class="svg-label">page_mapper</text>
+              <rect x="400" y="294" width="160" height="46" rx="4" class="svg-box"/><text x="412" y="322" class="svg-label">heap_allocator</text>
+              <rect x="580" y="170" width="170" height="46" rx="4" class="svg-box"/><text x="592" y="198" class="svg-label">arch/pci.rs</text>
+              <rect x="580" y="232" width="170" height="46" rx="4" class="svg-box"/><text x="592" y="260" class="svg-label">drivers/e1000.rs</text>
+              <rect x="770" y="170" width="160" height="46" rx="4" class="svg-box"/><text x="782" y="198" class="svg-label">serial · vga_buffer</text>
+
+              <!-- per-chapter highlights -->
+              <g class="virt" data-on="1" data-hide-off>
+                <rect x="770" y="170" width="160" height="46" rx="4" class="tint-cur"/><rect x="770" y="40" width="160" height="56" rx="6" class="tint-cur"/>
+                <path class="arrow" d="M850 168 L850 98" marker-end="url(#ahh)"/>
+                <text x="770" y="236" class="svg-small text-cur">volatile で 0xb8000 に書く</text><text x="770" y="252" class="svg-small text-cur">out 命令で 0x3F8 に送る</text>
+              </g>
+              <g class="virt" data-on="2" data-hide-off>
+                <rect x="30" y="170" width="170" height="46" rx="4" class="tint-cur"/><rect x="30" y="232" width="170" height="46" rx="4" class="tint-cur"/><rect x="30" y="40" width="170" height="56" rx="6" class="tint-cur"/>
+                <path class="arrow" d="M115 168 L115 98" marker-end="url(#ahh)"/>
+                <path class="arrow" d="M30 255 C8 220, 8 130, 28 92" marker-end="url(#ahh)"/>
+                <text x="30" y="300" class="svg-small text-cur">lgdt · ltr · lidt</text><text x="30" y="316" class="svg-small text-cur">#DF は IST 0 の専用スタックへ</text>
+              </g>
+              <g class="ptab" data-on="3" data-hide-off>
+                <rect x="220" y="170" width="160" height="46" rx="4" class="tint-cur"/><rect x="220" y="40" width="160" height="56" rx="6" class="tint-cur"/><rect x="30" y="232" width="170" height="46" rx="4" class="tint-cur"/>
+                <path class="arrow" d="M300 168 L300 98" marker-end="url(#ahh)"/>
+                <path class="arrow" d="M220 68 L203 68" marker-end="url(#ahh)"/>
+                <text x="30" y="300" class="svg-small text-cur">IRQ0 → vector 32</text><text x="30" y="316" class="svg-small text-cur">IRQ1 → vector 33 · EOI 0x20</text>
+              </g>
+              <g class="phys" data-on="4" data-hide-off>
+                <rect x="400" y="170" width="160" height="46" rx="4" class="tint-cur"/><rect x="400" y="232" width="160" height="46" rx="4" class="tint-cur"/><rect x="400" y="40" width="160" height="56" rx="6" class="tint-cur"/>
+                <path class="arrow" d="M480 168 L480 98" marker-end="url(#ahh)"/>
+                <path class="arrow" d="M562 255 C578 200, 578 130, 548 98" marker-end="url(#ahh)"/>
+                <text x="580" y="300" class="svg-small text-cur">CR3 → L4 → L3 → L2 → L1</text><text x="580" y="316" class="svg-small text-cur">仮想 = 物理 + offset で表を読む</text>
+              </g>
+              <g class="phys" data-on="5" data-hide-off>
+                <rect x="400" y="294" width="160" height="46" rx="4" class="tint-cur"/>
+                <path class="arrow" d="M480 292 L480 280" marker-end="url(#ahh)"/>
+                <text x="580" y="300" class="svg-small text-cur">0x5555_0000_0000 から 100 KiB</text><text x="580" y="316" class="svg-small text-cur">Box / Vec / BTreeMap / Arc</text>
+              </g>
+              <g class="mmio" data-on="6 8" data-hide-off>
+                <rect x="580" y="170" width="170" height="46" rx="4" class="tint-cur"/><rect x="580" y="40" width="170" height="56" rx="6" class="tint-cur"/>
+                <path class="arrow" d="M665 168 L665 98" marker-end="url(#ahh)"/>
+              </g>
+              <g class="mmio" data-on="6" data-hide-off><text x="580" y="300" class="svg-small text-cur">bus × device × function を総当たり</text><text x="580" y="316" class="svg-small text-cur">class 0x02 = ネットワーク</text></g>
+              <g class="mmio" data-on="8" data-hide-off><text x="580" y="300" class="svg-small text-cur">BAR0 = 0xfebc0000（メモリBAR）</text><text x="580" y="316" class="svg-small text-cur">下位4bitはフラグ → &amp; !0xF</text></g>
+              <g class="ptab" data-on="7" data-hide-off>
+                <rect x="220" y="232" width="160" height="46" rx="4" class="tint-cur"/>
+                <path class="arrow" d="M220 255 L203 255" marker-end="url(#ahh)"/>
+                <text x="220" y="300" class="svg-small text-cur">Waker → 待ち行列 → poll</text><text x="220" y="316" class="svg-small text-cur">空なら sti; hlt で待つ</text>
+              </g>
+              <g class="mmio" data-on="9" data-hide-off>
+                <rect x="580" y="232" width="170" height="46" rx="4" class="tint-cur"/><rect x="400" y="232" width="160" height="46" rx="4" class="tint-cur"/><rect x="580" y="40" width="170" height="56" rx="6" class="tint-cur"/>
+                <path class="arrow" d="M580 255 L562 255" marker-end="url(#ahh)"/>
+                <path class="arrow" d="M752 250 C764 200, 764 130, 735 98" marker-end="url(#ahh)"/>
+                <text x="580" y="300" class="svg-small text-cur">update_flags: PCD | PWT = UC</text><text x="580" y="316" class="svg-small text-cur">read_volatile で STATUS / RAL0 / RAH0</text>
+              </g>
+
+              <!-- chapter progress strip: each chapter stays lit from its own step onward -->
+              <text x="30" y="372" class="svg-title">章の進み具合</text>
+              <g data-on="1 2 3 4 5 6 7 8 9" class="virt"><rect x="30" y="384" width="96" height="40" rx="4" class="tint-cur"/><text x="40" y="409" class="svg-small text-cur">1 起動・出力</text></g>
+              <g data-on="2 3 4 5 6 7 8 9" class="virt"><rect x="132" y="384" width="96" height="40" rx="4" class="tint-cur"/><text x="142" y="409" class="svg-small text-cur">2 例外・GDT</text></g>
+              <g data-on="3 4 5 6 7 8 9" class="ptab"><rect x="234" y="384" width="96" height="40" rx="4" class="tint-cur"/><text x="244" y="409" class="svg-small text-cur">3 割り込み</text></g>
+              <g data-on="4 5 6 7 8 9" class="phys"><rect x="336" y="384" width="96" height="40" rx="4" class="tint-cur"/><text x="346" y="409" class="svg-small text-cur">4 ページング</text></g>
+              <g data-on="5 6 7 8 9" class="phys"><rect x="438" y="384" width="96" height="40" rx="4" class="tint-cur"/><text x="448" y="409" class="svg-small text-cur">5 ヒープ</text></g>
+              <g data-on="6 7 8 9" class="mmio"><rect x="540" y="384" width="96" height="40" rx="4" class="tint-cur"/><text x="550" y="409" class="svg-small text-cur">6 PCI</text></g>
+              <g data-on="7 8 9" class="ptab"><rect x="642" y="384" width="96" height="40" rx="4" class="tint-cur"/><text x="652" y="409" class="svg-small text-cur">7 async</text></g>
+              <g data-on="8 9" class="mmio"><rect x="744" y="384" width="90" height="40" rx="4" class="tint-cur"/><text x="754" y="409" class="svg-small text-cur">8 BAR0</text></g>
+              <g data-on="9" class="mmio"><rect x="840" y="384" width="90" height="40" rx="4" class="tint-cur"/><text x="850" y="409" class="svg-small text-cur">9 PR-01</text></g>
+            </svg>
+          </div>
+          <div class="step-detail" aria-live="polite"></div>
+          <div class="step-controls"><button class="btn" type="button" data-prev>← 前へ</button><button class="btn primary-ish" type="button" data-next>次へ →</button></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="phase" aria-labelledby="code-prs">
+      <div class="eyebrow">CODE PULL REQUESTS</div>
+      <h2 id="code-prs">章ごとのPRと、確かめたこと</h2>
+      <div class="pr-list">
+        <article class="pr-card"><div class="top"><span class="pr-code">第1〜2章</span><span>PR以前 · 2024-09〜2026-04</span></div><h3>起動・出力・例外・GDT</h3><p class="feature"><code>_start</code> → <code>kernel_main</code>、VGAテキスト出力、COM1シリアル、IDT（#BP/#PF/#DF）、GDT + TSS + IST</p><p class="verify seen"><code>int3</code> のあとも処理が続く</p><p class="files">vga_buffer.rs · serial.rs · arch/x86_64/{gdt,interrupts}.rs</p></article>
+        <article class="pr-card"><div class="top"><span class="pr-code"><a href="https://github.com/puppypepper/papi_os/pull/1">#1</a> <a href="https://github.com/puppypepper/papi_os/pull/2">#2</a> <a href="https://github.com/puppypepper/papi_os/pull/3">#3</a></span><span>2026-04-12〜18</span></div><h3>PICと外部割り込み</h3><p class="feature">8259のリマップ（32/40）、タイマーIRQ0、キーボードIRQ1、EOI。pic8259 crateを自前実装に置き換え</p><p class="verify seen">tickとスキャンコードがログに出る</p><p class="files">arch/x86_64/pic.rs · interrupts.rs</p></article>
+        <article class="pr-card"><div class="top"><span class="pr-code"><a href="https://github.com/puppypepper/papi_os/pull/4">#4</a>〜<a href="https://github.com/puppypepper/papi_os/pull/9">#9</a></span><span>2026-04-20〜05-17</span></div><h3>物理メモリとページング</h3><p class="feature">メモリマップ表示、<code>BootInfoFrameAllocator</code>、ダイレクトマップ、<code>PageMapper::map_page</code>。#8〜#9で <code>memory/</code> に分割</p><p class="verify seen">マップしたページに書いた値が読める</p><p class="files">memory.rs · memory/{frame_allocator,page_mapper}.rs</p></article>
+        <article class="pr-card"><div class="top"><span class="pr-code"><a href="https://github.com/puppypepper/papi_os/pull/10">#10</a></span><span>2026-05-20</span></div><h3>カーネルヒープ</h3><p class="feature">100 KiBをマップし、<code>linked_list_allocator</code> を <code>#[global_allocator]</code> に登録</p><p class="verify seen"><code>Box: 1</code></p><p class="files">memory/heap_allocator.rs</p></article>
+        <article class="pr-card"><div class="top"><span class="pr-code"><a href="https://github.com/puppypepper/papi_os/pull/11">#11</a> <a href="https://github.com/puppypepper/papi_os/pull/14">#14</a> <a href="https://github.com/puppypepper/papi_os/pull/15">#15</a></span><span>2026-07-14〜10-08</span></div><h3>PCIバスの走査</h3><p class="feature">0xCF8/0xCFCでコンフィグ空間を読み、全bus/device/functionを列挙（#11）。結果を <code>Vec</code> で返す（#14）。Boot DatasheetとPages公開（#15）</p><p class="verify seen">e1000（8086:100E）が見つかる</p><p class="files">arch/x86_64/pci.rs · docs/boot-and-bus.html</p></article>
+        <article class="pr-card"><div class="top"><span class="pr-code"><a href="https://github.com/puppypepper/papi_os/pull/12">#12</a></span><span>2026-09-20</span></div><h3>async executor</h3><p class="feature"><code>Task</code>、dummy waker の SimpleExecutor、Waker と待ち行列を使う BTreeMapExecutor、割り込みを取りこぼさない <code>sleep_if_idle</code></p><p class="verify seen">task1が待つ間にtask3が進む</p><p class="files">task.rs · task/{executor,waker}/</p></article>
+        <article class="pr-card"><div class="top"><span class="pr-code"><a href="https://github.com/puppypepper/papi_os/pull/14">#14</a> <a href="https://github.com/puppypepper/papi_os/pull/22">#22</a></span><span>2026-10-06〜12-07</span></div><h3>NICのBAR0を読む</h3><p class="feature">BAR0の読み出し（#14）。メモリ/I/O・32/64bitの判定と、ベースアドレスの取り出し（#22）</p><p class="verify seen"><code>NIC BAR0: 0xfebc0000, memory=true</code></p><p class="files">arch/x86_64/pci.rs</p></article>
+        <article class="pr-card has-page"><div class="top"><span class="pr-code"><a href="https://github.com/puppypepper/papi_os/pull/27">#27</a> = PR-01</span><span>2026-12-13</span></div><h3>NICのレジスタを読む</h3><p class="feature"><code>look_up_mapping</code> / <code>update_flags</code> でダイレクトマップをUCにし、<code>E1000</code> 型でSTATUSとMACを読む</p><p class="verify seen"><code>NIC MAC: 52:54:00:12:34:56</code></p><p class="files">memory/page_mapper.rs · drivers/e1000.rs</p><a class="open" href="pr-01-nic-mmio.html">説明ページを開く →</a></article>
+      </div>
+    </section>
+
+    <section class="phase" aria-labelledby="doc-prs">
+      <div class="eyebrow">DOCS PULL REQUESTS</div>
+      <h2 id="doc-prs">このサイトのPR</h2>
+      <div class="pr-list">
+        <article class="pr-card"><div class="top"><span class="pr-code"><a href="https://github.com/puppypepper/papi_os/pull/13">#13</a> <a href="https://github.com/puppypepper/papi_os/pull/16">#16</a></span><span>2026-09〜10</span></div><h3>コードのドキュメント・Boot Datasheet</h3><p class="feature">コメントの整理と、Boot Datasheetの導入文の削除</p></article>
+        <article class="pr-card"><div class="top"><span class="pr-code"><a href="https://github.com/puppypepper/papi_os/pull/17">#17</a>〜<a href="https://github.com/puppypepper/papi_os/pull/21">#21</a></span><span>2026-12-02</span></div><h3>学習ロードマップ</h3><p class="feature">起動からHTTPまでの学習ロードマップ、ダークモード、マイルストーン番号の整理、アセットのキャッシュ対策</p><a class="open" href="./">学習ロードマップを開く →</a></article>
+        <article class="pr-card"><div class="top"><span class="pr-code"><a href="https://github.com/puppypepper/papi_os/pull/24">#24</a>〜<a href="https://github.com/puppypepper/papi_os/pull/26">#26</a>, <a href="https://github.com/puppypepper/papi_os/pull/28">#28</a></span><span>2026-12-10〜13</span></div><h3>PRロードマップと用語集</h3><p class="feature">PR-01〜05の説明ページ、日英の用語集とサイドパネル、Boot Datasheetのスタイル統一、PR-01の「なぜ」の手順</p><a class="open" href="pr-roadmap.html">PRロードマップを開く →</a></article>
+      </div>
+    </section>
+
+    <p class="note">日付はPRをマージした日。第1〜2章はPRを作らずmainに直接コミットしていた時期で、最初のコミットは2024-09-24。</p>
+  </main>
+  <footer><a class="brand" href="./">papi_os<span class="brand-sub"> / a work in understanding</span></a><span>これまでの記録。次はPR-02から。</span></footer>
+</body>
+</html>
